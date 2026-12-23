@@ -458,7 +458,9 @@ function syncFavFolderSelects() {
 function renderFavFolderBar() {
   const bar = $("favFolderBar");
   if (!bar) return;
-  const showBar = state.onlyFav && state.sidebarMode !== "session" && state.sidebarMode !== "ai";
+  const showBar =
+    state.onlyFav &&
+    !["session", "ai", "discover", "similar"].includes(state.sidebarMode);
   bar.classList.toggle("hidden", !showBar);
   if (!showBar) return;
 
@@ -712,7 +714,7 @@ function openMyFavoritesView() {
   $("filterMinMb").value = "0";
   $("itemSearchInput").value = "";
 
-  if (state.sidebarMode === "session" || state.sidebarMode === "ai") {
+  if (["session", "ai", "discover", "similar"].includes(state.sidebarMode)) {
     switchSidebarMode(hasRealSourceGroups(state.summary) ? "source" : "feature");
   } else {
     renderFavFolderBar();
@@ -930,6 +932,48 @@ function renderGroupList() {
   }
   if (state.sidebarMode === "ai") {
     renderAiSidebar(container);
+    return;
+  }
+  if (state.sidebarMode === "discover") {
+    const folders = state.favFolders || [];
+    container.innerHTML = `
+      <div class="empty-hint" style="text-align:left;line-height:1.7;">
+        <strong style="color:#f1f5f9;">✨ 猜你喜欢（品味瀑布流）</strong><br/>
+        根据你收藏夹里的图片风格，从全库中自动挖掘相似审美的新图。<br/>
+        • <span style="color:#fbbf24;font-weight:700;">★ 收藏</span>：喜欢就收进收藏夹，越用越懂你<br/>
+        • <span style="color:#94a3b8;font-weight:700;">⏭ 跳过</span>：中立略过，不影响品味权重<br/>
+        • <span style="color:#fca5a5;font-weight:700;">👎 不喜欢</span>：降低此类画风权重
+      </div>
+      <div style="padding:4px 10px;font-size:12px;color:var(--text-muted);">按收藏夹切换品味来源</div>
+      <div class="group-item ${state.recFavFolder === "all" ? "active" : ""}" data-rec-folder="all">
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#ec4899,#8b5cf6);color:#fff;font-weight:700;">✨</div>
+        <div class="group-info">
+          <div class="group-name-row"><span class="group-name">综合全部收藏品味</span></div>
+          <div class="group-sub">融合所有收藏夹偏好</div>
+        </div>
+      </div>
+      ${folders
+        .map(
+          (f) => `
+        <div class="group-item ${state.recFavFolder === f.name ? "active" : ""}" data-rec-folder="${escapeHtml(f.name)}">
+          <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:rgba(245,158,11,0.2);color:#fbbf24;font-weight:700;">★</div>
+          <div class="group-info">
+            <div class="group-name-row"><span class="group-name">${escapeHtml(f.name)}</span></div>
+            <div class="group-sub">${f.count || 0} 张收藏样本</div>
+          </div>
+        </div>`
+        )
+        .join("")}
+    `;
+    container.querySelectorAll("[data-rec-folder]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.recFavFolder = el.dataset.recFolder || "all";
+        if ($("recFavFolder")) $("recFavFolder").value = state.recFavFolder;
+        state.recPage = 1;
+        renderGroupList();
+        loadDiscoverFeed();
+      });
+    });
     return;
   }
   if (state.sidebarMode === "similar") {
@@ -1805,6 +1849,7 @@ function switchSidebarMode(mode) {
     state.recPage = 1;
     renderFavFolderBar();
     syncFavFolderSelects();
+    renderGroupList();
     loadDiscoverFeed();
   } else if (isAi) {
     state.page = 1;
