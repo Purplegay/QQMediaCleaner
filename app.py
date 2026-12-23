@@ -64,6 +64,7 @@ class AppState:
         self.fav_folders: list[str] = list(DEFAULT_FAV_FOLDERS)
         self.favorites: dict[str, str] = {}
         self.dislikes: set[str] = set()
+        self.dismissed: set[str] = set()
         self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
         self.trash_vault = TrashVault(data_dir=DATA_DIR)
 
@@ -126,11 +127,13 @@ class AppState:
             if not is_demo:
                 self.fav_folders, self.favorites = self._load_favorites_locked()
                 self.dislikes = self._load_dislikes_locked()
+                self.dismissed = self._load_dismissed_locked()
                 self.ai_engine.bind_account(self.account_dir)
             else:
                 self.fav_folders = list(DEFAULT_FAV_FOLDERS)
                 self.favorites = {}
                 self.dislikes = set()
+                self.dismissed = set()
 
         return self.summary()
 
@@ -147,6 +150,7 @@ class AppState:
                 "is_demo": self.is_demo,
                 "favorite_count": len(self.favorites),
                 "dislike_count": len(self.dislikes),
+                "dismissed_count": len(self.dismissed),
                 "fav_folders": self._compute_fav_folder_stats_locked(),
                 "trash_summary": self.trash_vault.summary(self.account_dir) if self.account_dir else {"count": 0, "total_bytes": 0},
                 "stats": self.stats,
@@ -864,6 +868,57 @@ class AppState:
             self._persist_dislikes_locked()
             return {"changed": changed, "dislike_count": len(self.dislikes)}
 
+    def _dismissed_file(self, account_dir: str) -> Path:
+        key = hashlib.md5(account_dir.lower().encode("utf-8")).hexdigest()[:12]
+        uin = Path(account_dir).name
+        safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
+        return DATA_DIR / f"dismissed_{safe_uin}_{key}.json"
+
+    def _load_dismissed_locked(self) -> set[str]:
+        if not self.account_dir:
+            return set()
+        fp = self._dismissed_file(self.account_dir)
+        if not fp.is_file():
+            return set()
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            return {str(k).lower() for k in data.get("dismissed", []) if k}
+        except Exception:
+            return set()
+
+    def _persist_dismissed_locked(self) -> None:
+        if self.is_demo or not self.account_dir:
+            return
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fp = self._dismissed_file(self.account_dir)
+        fp.write_text(
+            json.dumps({"dismissed": sorted(self.dismissed)}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def set_dismissed(self, item_ids: list[str], dismiss: bool = True, clear_all: bool = False) -> dict[str, Any]:
+        with self.lock:
+            if clear_all:
+                self.dismissed.clear()
+                self._persist_dismissed_locked()
+                return {"dismissed_count": 0, "cleared": True}
+            changed = 0
+            for iid in item_ids:
+                it = self.item_by_id.get(iid)
+                if not it:
+                    continue
+                mk = it["media_key"]
+                if dismiss:
+                    if mk not in self.dismissed:
+                        self.dismissed.add(mk)
+                        changed += 1
+                else:
+                    if mk in self.dismissed:
+                        self.dismissed.discard(mk)
+                        changed += 1
+            self._persist_dismissed_locked()
+            return {"changed": changed, "dismissed_count": len(self.dismissed)}
+
     def analyze_duplicates(self, strategy: str = "keep_best", limit: int = 120) -> dict[str, Any]:
         """Group duplicate items by canonical 32-hex MD5 media_key and pick 1 copy to keep per group."""
         with self.lock:
@@ -1291,12 +1346,13 @@ def make_handler(state: AppState):
                     else:
                         seed_favs = all_favs
                     dislikes = set(state.dislikes)
+                    dismissed = set(state.dismissed)
                 try:
                     res = state.ai_engine.recommend(
                         items=items_ref,
                         fav_keys=seed_favs,
                         dislike_keys=dislikes,
-                        exclude_keys=all_favs,
+                        exclude_keys=all_favs | dismissed,
                         min_kb=min_kb,
                         page=page,
                         page_size=page_size,
@@ -1533,6 +1589,16 @@ def make_handler(state: AppState):
                 clear_all = bool(body.get("clear_all", False))
                 res = state.set_dislikes(
                     [str(x) for x in item_ids], dislike=dislike, clear_all=clear_all
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/dismiss":
+                item_ids = body.get("item_ids") or []
+                dismiss = bool(body.get("dismiss", True))
+                clear_all = bool(body.get("clear_all", False))
+                res = state.set_dismissed(
+                    [str(x) for x in item_ids], dismiss=dismiss, clear_all=clear_all
                 )
                 self._send_json(res)
                 return

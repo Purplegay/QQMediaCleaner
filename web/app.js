@@ -1748,7 +1748,8 @@ async function loadDiscoverFeed() {
               <span class="pin-meta">${formatBytes(it.total_size)} · ${escapeHtml(it.month || "")}</span>
               <div class="pin-actions">
                 <button type="button" class="pin-btn pin-btn-like" data-pin-like="${escapeHtml(it.id)}" title="收藏到「${escapeHtml(state.targetFavFolder)}」">★</button>
-                <button type="button" class="pin-btn pin-btn-dislike" data-pin-dislike="${escapeHtml(it.id)}" title="不喜欢（隐藏并减少此类推荐）">👎</button>
+                <button type="button" class="pin-btn pin-btn-dislike" data-pin-dismiss="${escapeHtml(it.id)}" title="中立跳过（仅隐藏此图，不影响品味权重）">⏭</button>
+                <button type="button" class="pin-btn pin-btn-dislike" data-pin-dislike="${escapeHtml(it.id)}" title="不喜欢（隐藏并减少此类画风推荐）">👎</button>
                 <button type="button" class="pin-btn pin-btn-trash" data-pin-trash="${escapeHtml(it.id)}" title="移入内置回收站">♻</button>
               </div>
             </div>
@@ -1790,6 +1791,23 @@ async function loadDiscoverFeed() {
         if (card) {
           card.classList.add("dismissing");
           setTimeout(() => card.remove(), 220);
+        }
+      });
+    });
+
+    grid.querySelectorAll("[data-pin-dismiss]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.pinDismiss;
+        const card = btn.closest(".pin-card");
+        try {
+          await apiPost("/api/dismiss", { item_ids: [id], dismiss: true });
+          if (card) {
+            card.classList.add("dismissing");
+            setTimeout(() => card.remove(), 220);
+          }
+          showToast("⏭ 已中立跳过此图（不影响推荐品味权重）");
+        } catch (err) {
+          showToast(err.message);
         }
       });
     });
@@ -2507,6 +2525,17 @@ function bindEvents() {
     state.recPage = 1;
     loadDiscoverFeed();
     showToast("已按最新收藏与不喜欢记录重新计算推荐！");
+  });
+  $("btnRecClearDismissed").addEventListener("click", async () => {
+    if (!window.confirm("确定要清空所有「中立跳过」记录并恢复显示吗？")) return;
+    try {
+      await apiPost("/api/dismiss", { clear_all: true });
+      state.recPage = 1;
+      loadDiscoverFeed();
+      showToast("已重置全部跳过记录");
+    } catch (err) {
+      showToast(err.message);
+    }
   });
   $("btnRecClearDislikes").addEventListener("click", async () => {
     if (!window.confirm("确定要清空所有「不喜欢」记录并恢复推荐吗？")) return;
