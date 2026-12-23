@@ -52,6 +52,7 @@ class AppState:
         self.stats: dict[str, Any] = {}
         self.diagnostics: dict[str, Any] = {}
         self.months: list[str] = []
+        self.month_stats: list[dict[str, Any]] = []
         self.feature_groups: list[dict[str, Any]] | None = None
         self.feature_running: bool = False
         self.feature_done: int = 0
@@ -110,6 +111,7 @@ class AppState:
             self.stats = scan_res["stats"]
             self.diagnostics = diagnostics
             self.months = months
+            self.month_stats = self._compute_month_stats_locked()
             self.feature_groups = None
             self.feature_running = False
             self.feature_done = 0
@@ -135,6 +137,7 @@ class AppState:
                 "stats": self.stats,
                 "groups": self.groups,
                 "months": self.months,
+                "month_stats": self.month_stats,
                 "diagnostics": self.diagnostics,
             }
 
@@ -726,6 +729,7 @@ class AppState:
         self.groups = new_groups
         self.group_by_id = {g["source_id"]: g for g in new_groups}
         self.months = sorted({it["month"] for it in self.items}, reverse=True)
+        self.month_stats = self._compute_month_stats_locked()
         self.stats = {
             "item_count": len(self.items),
             "file_count": sum(1 + len(x.get("linked_thumbs", [])) for x in self.items),
@@ -734,6 +738,22 @@ class AppState:
             "video_count": sum(1 for x in self.items if x["media_type"] == "video"),
             "duplicate_count": sum(1 for x in self.items if x.get("is_duplicate")),
         }
+
+    def _compute_month_stats_locked(self) -> list[dict[str, Any]]:
+        by_m: dict[str, dict[str, Any]] = {}
+        for it in self.items:
+            m = it.get("month") or "未知"
+            rec = by_m.get(m)
+            if not rec:
+                rec = {"month": m, "count": 0, "image_count": 0, "video_count": 0, "total_bytes": 0}
+                by_m[m] = rec
+            rec["count"] += 1
+            if it.get("media_type") == "video":
+                rec["video_count"] += 1
+            else:
+                rec["image_count"] += 1
+            rec["total_bytes"] += it.get("total_size", it.get("size", 0))
+        return sorted(by_m.values(), key=lambda x: x["month"], reverse=True)
 
 
 def _extract_video_first_frame_ffmpeg(video_path: Path, media_key: str) -> Path | None:
@@ -917,9 +937,10 @@ def make_handler(state: AppState):
                 return
 
             if path == "/api/ai/status":
+                threshold = max(0.1, min(0.99, float((qs.get("threshold") or ["0.65"])[0] or 0.65)))
                 with state.lock:
                     items_ref = list(state.items)
-                self._send_json(state.ai_engine.status(items_ref))
+                self._send_json(state.ai_engine.status(items_ref, threshold=threshold))
                 return
 
             if path == "/api/ai/query":

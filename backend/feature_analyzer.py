@@ -145,16 +145,20 @@ def _parse_exif_device(tiff: bytes) -> str:
 
 def classify_item_feature(item: dict[str, Any]) -> tuple[str, str, str]:
     """Return (feature_id, label, sublabel) for a scanned QQNT media item."""
+    size = item.get("total_size", item.get("size", 0))
     if item.get("media_type") == "video":
-        size = item.get("total_size", item.get("size", 0))
+        if not item.get("is_video_file", True):
+            return ("feat:video_thumb_cache", "视频封面缓存（无原视频）", "仅本地封面缩略图，可安全清理")
         if size >= 10 * 1024 * 1024:
-            return ("feat:video_large", "大视频 (≥10 MB)", "高占用视频，优先清理")
-        return ("feat:video_short", "短视频 (<10 MB)", "常见聊天小视频")
+            return ("feat:video_large", "大视频 (.mp4 ≥10 MB)", "高占用真实视频，优先整理")
+        return ("feat:video_short", "真实短视频 (.mp4 <10 MB)", "已下载到本地的真实短视频")
 
     ext = (item.get("ext") or "").lower()
     cat = item.get("category") or ""
     if cat == "Emoji" or ext in (".gif", ".webp"):
-        return ("feat:gif_emoji", "表情包 / 动图", "GIF / WEBP / 表情缓存")
+        if size >= 500 * 1024:
+            return ("feat:gif_large", "大体积动图 / 表情 (≥500 KB)", "占空间的 GIF / WEBP / 大表情")
+        return ("feat:gif_emoji", "表情包 / 小动图", "常规 GIF / WEBP / 表情缓存")
 
     w, h, device = read_image_info(Path(item["path"]))
     if device:
@@ -165,15 +169,20 @@ def classify_item_feature(item: dict[str, Any]) -> tuple[str, str, str]:
         ratio_h = h / w
         ratio_w = w / h
         if max(w, h) <= 520 and 0.65 <= ratio_h <= 1.55:
-            return ("feat:gif_emoji", "表情包 / 动图", "小尺寸方形图与表情")
+            return ("feat:gif_emoji", "表情包 / 小动图", "小尺寸方形图与表情")
         if ratio_h >= 2.55 or ratio_w >= 3.2:
             return ("feat:long_screenshot", "超长截屏 / 拼接图", "聊天记录长图与网页长截图")
         if (w, h) in DESKTOP_RES or (ext == ".png" and w >= 1000 and 1.25 <= ratio_w <= 2.4):
             return ("feat:desktop_screenshot", "电脑桌面截图", "标准桌面分辨率 / 横屏 PNG 截图")
         if ext == ".png" and w >= 540 and 1.65 <= ratio_h < 2.55:
             return ("feat:phone_screenshot", "手机截屏", "竖屏手机截图")
+        if size >= 2 * 1024 * 1024 or max(w, h) >= 2000:
+            return ("feat:hd_photo", "高清大图 / 摄影原片", "分辨率 ≥2000px 或单张 ≥2 MB")
 
-    return ("feat:photo_other", "普通图片 / 其他", "常规聊天图片")
+    if size >= 2 * 1024 * 1024:
+        return ("feat:hd_photo", "高清大图 / 摄影原片", "单张 ≥2 MB 的高体积图片")
+
+    return ("feat:chat_compressed", "常规聊天压缩图", "普通尺寸聊天转发图片")
 
 
 def build_feature_groups(

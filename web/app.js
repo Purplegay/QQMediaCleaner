@@ -506,20 +506,21 @@ function renderFeatureGroupList(container) {
 }
 
 function renderMonthGroupList(container) {
-  const months = state.summary?.months || [];
-  if (!months.length) {
+  const stats = state.summary?.month_stats || [];
+  if (!stats.length) {
     container.innerHTML = `<div class="empty-hint">暂无月份数据</div>`;
     return;
   }
   const kw = state.groupSearch.trim().toLowerCase();
-  const visible = months.filter((m) => !kw || m.toLowerCase().includes(kw));
+  const visible = stats.filter((s) => !kw || s.month.toLowerCase().includes(kw));
+  const maxBytes = Math.max(1, ...stats.map((s) => s.total_bytes || 0));
   const html = [
     `
       <div class="group-item ${state.month === "all" ? "active" : ""}" data-month="all">
         <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:#1d4ed8;font-weight:700;">全</div>
         <div class="group-info">
           <div class="group-name-row"><span class="group-name">全部月份</span></div>
-          <div class="group-sub">共 ${months.length} 个月份</div>
+          <div class="group-sub">共 ${stats.length} 个月份</div>
         </div>
         <div class="group-metrics">
           <div class="group-size">${formatBytes(state.summary?.stats?.total_bytes || 0)}</div>
@@ -527,17 +528,23 @@ function renderMonthGroupList(container) {
         </div>
       </div>
     `,
-    ...visible.map(
-      (m) => `
-      <div class="group-item ${state.month === m ? "active" : ""}" data-month="${escapeHtml(m)}">
-        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:#334155;font-weight:700;font-size:13px;">${escapeHtml(m.slice(5))}月</div>
+    ...visible.map((s) => {
+      const pct = Math.max(4, Math.round((s.total_bytes / maxBytes) * 100));
+      return `
+      <div class="group-item ${state.month === s.month ? "active" : ""}" data-month="${escapeHtml(s.month)}">
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:#334155;font-weight:700;font-size:13px;">${escapeHtml(s.month.slice(5))}月</div>
         <div class="group-info">
-          <div class="group-name-row"><span class="group-name">${escapeHtml(m)}</span></div>
-          <div class="group-sub">点击查看该月全部图片和视频</div>
+          <div class="group-name-row"><span class="group-name">${escapeHtml(s.month)}</span></div>
+          <div class="group-sub">${s.image_count}图 ${s.video_count}视</div>
+          <div class="group-bar-wrap"><div class="group-bar-fill" style="width:${pct}%"></div></div>
+        </div>
+        <div class="group-metrics">
+          <div class="group-size">${formatBytes(s.total_bytes)}</div>
+          <div class="group-count">${s.count} 项</div>
         </div>
       </div>
-    `
-    ),
+    `;
+    }),
   ];
   container.innerHTML = html.join("");
   container.querySelectorAll(".group-item").forEach((el) => {
@@ -863,11 +870,11 @@ function switchSidebarMode(mode) {
 
 async function refreshAiStatus(alsoQuery = false) {
   try {
-    state.aiStatus = await apiGet("/api/ai/status");
+    state.aiStatus = await apiGet(`/api/ai/status?threshold=${encodeURIComponent(String(state.aiThreshold))}`);
     renderGroupList();
     if (state.aiStatus.running && !state.aiPollTimer) {
       state.aiPollTimer = setInterval(async () => {
-        state.aiStatus = await apiGet("/api/ai/status");
+        state.aiStatus = await apiGet(`/api/ai/status?threshold=${encodeURIComponent(String(state.aiThreshold))}`);
         renderGroupList();
         if (state.aiStatus.indexed_in_current > 0) {
           await loadAiItems();
@@ -896,7 +903,8 @@ function renderAiSidebar(container) {
   const total = Math.max(1, st.total_indexable || 0);
   const indexed = st.indexed_in_current || 0;
   const pct = Math.min(100, Math.round((indexed / total) * 100));
-  const presets = st.presets || [{ id: "beauty", label: "美女 / 人像写真" }];
+  const presets = st.presets || [{ id: "beauty", label: "美女 / 人像写真", count: 0, total_bytes: 0 }];
+  const maxPresetBytes = Math.max(1, ...presets.map((p) => p.total_bytes || 0));
 
   container.innerHTML = `
     <div class="ai-status-card">
@@ -919,16 +927,22 @@ function renderAiSidebar(container) {
       </div>
     </div>
     ${presets
-      .map(
-        (p) => `
+      .map((p) => {
+        const barPct = p.total_bytes > 0 ? Math.max(4, Math.round((p.total_bytes / maxPresetBytes) * 100)) : 0;
+        return `
       <div class="group-item ${!state.aiCustomQuery && state.aiPreset === p.id ? "active" : ""}" data-ai-preset="${escapeHtml(p.id)}">
         <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:${p.id === "beauty" ? "linear-gradient(135deg,#ec4899,#8b5cf6)" : "#334155"};font-weight:700;">${p.id === "beauty" ? "美" : "AI"}</div>
         <div class="group-info">
           <div class="group-name-row"><span class="group-name">${escapeHtml(p.label)}</span></div>
-          <div class="group-sub">点击实时聚拢（毫秒级）</div>
+          <div class="group-sub">阈值 ≥${Math.round(state.aiThreshold * 100)}% 实时聚拢</div>
+          <div class="group-bar-wrap"><div class="group-bar-fill" style="width:${barPct}%"></div></div>
         </div>
-      </div>`
-      )
+        <div class="group-metrics">
+          <div class="group-size">${formatBytes(p.total_bytes || 0)}</div>
+          <div class="group-count">${p.count || 0} 项</div>
+        </div>
+      </div>`;
+      })
       .join("")}
   `;
 
@@ -1307,13 +1321,15 @@ function bindEvents() {
   });
 
   // AI Toolbar events
+  let aiRangeTimer = null;
   $("aiThresholdRange").addEventListener("input", (e) => {
     const pct = Number(e.target.value);
     $("aiThresholdVal").textContent = `${pct}%`;
     state.aiThreshold = pct / 100;
     savePrefs({ ai_threshold: state.aiThreshold });
     state.page = 1;
-    loadAiItems();
+    clearTimeout(aiRangeTimer);
+    aiRangeTimer = setTimeout(() => refreshAiStatus(true), 120);
   });
   $("btnAiRunQuery").addEventListener("click", () => {
     state.aiCustomQuery = $("aiCustomQuery").value.trim();

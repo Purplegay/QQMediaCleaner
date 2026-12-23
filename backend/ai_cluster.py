@@ -358,7 +358,9 @@ class LocalAIClusterEngine:
             self._save_cache_locked()
             self._running = False
 
-    def status(self, items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def status(
+        self, items: list[dict[str, Any]] | None = None, threshold: float = 0.65
+    ) -> dict[str, Any]:
         with self.lock:
             total_indexable = 0
             indexed_in_current = 0
@@ -380,23 +382,64 @@ class LocalAIClusterEngine:
             speed = round(self._done / elapsed, 1) if self._running and self._done > 0 else 0.0
             eta = int((self._total - self._done) / speed) if speed > 0 else 0
 
-            return {
-                "model_ready": self.is_model_ready(),
-                "provider": self._provider_name,
-                "running": self._running,
-                "done": self._done,
-                "total": self._total,
-                "failed": self._failed,
-                "speed": speed,
-                "eta_seconds": eta,
-                "cached_total": len(self._embeddings),
-                "indexed_in_current": indexed_in_current,
-                "total_indexable": total_indexable,
-                "last_error": self._last_error,
-                "presets": [
-                    {"id": k, "label": v["label"]} for k, v in PRESETS.items()
-                ],
-            }
+        preset_stats = self._compute_preset_counts(items or [], threshold=threshold)
+        return {
+            "model_ready": self.is_model_ready(),
+            "provider": self._provider_name,
+            "running": self._running,
+            "done": self._done,
+            "total": self._total,
+            "failed": self._failed,
+            "speed": speed,
+            "eta_seconds": eta,
+            "cached_total": len(self._embeddings),
+            "indexed_in_current": indexed_in_current,
+            "total_indexable": total_indexable,
+            "last_error": self._last_error,
+            "presets": preset_stats,
+        }
+
+    def _compute_preset_counts(
+        self, items: list[dict[str, Any]], threshold: float = 0.65
+    ) -> list[dict[str, Any]]:
+        """Fast vectorized count + total_bytes for every built-in AI preset."""
+        with self.lock:
+            vecs_list: list[np.ndarray] = []
+            sizes_list: list[int] = []
+            for it in items:
+                vec = self._embeddings.get(it.get("media_key", ""))
+                if vec is not None:
+                    vecs_list.append(vec)
+                    sizes_list.append(int(it.get("total_size", it.get("size", 0))))
+
+        if not vecs_list or not self.is_model_ready():
+            return [
+                {"id": k, "label": v["label"], "count": 0, "total_bytes": 0}
+                for k, v in PRESETS.items()
+            ]
+
+        mat = np.stack(vecs_list, axis=0).astype(np.float32)
+        sizes_arr = np.array(sizes_list, dtype=np.int64)
+        out: list[dict[str, Any]] = []
+        for pid, spec in PRESETS.items():
+            try:
+                pos_vecs = self.encode_texts(spec["positive"])
+                neg_vecs = self.encode_texts(spec["negative"])
+                pos_best = np.max(mat @ pos_vecs.T, axis=1)
+                neg_best = np.max(mat @ neg_vecs.T, axis=1)
+                diff = np.clip((pos_best - neg_best) * 45.0, -20.0, 20.0)
+                probs = 1.0 / (1.0 + np.exp(-diff))
+                probs = np.where(pos_best >= 0.20, probs, probs * 0.5)
+                mask = probs >= threshold
+                out.append({
+                    "id": pid,
+                    "label": spec["label"],
+                    "count": int(mask.sum()),
+                    "total_bytes": int(sizes_arr[mask].sum()),
+                })
+            except Exception:
+                out.append({"id": pid, "label": spec["label"], "count": 0, "total_bytes": 0})
+        return out
 
     def query(
         self,
@@ -450,13 +493,13 @@ class LocalAIClusterEngine:
         pos_sim = mat @ pos_vecs.T  # [M, P]
         neg_sim = mat @ neg_vecs.T  # [M, N]
 
-        # Take strongest positive match vs strongest competing negatives with CLIP logit scale
-        tau = 25.0
-        pos_best = np.max(pos_sim, axis=1, keepdims=True)  # [M, 1]
-        logits = np.concatenate([pos_best, neg_sim], axis=1) * tau
-        logits = logits - np.max(logits, axis=1, keepdims=True)
-        exps = np.exp(logits)
-        probs = exps[:, 0] / np.sum(exps, axis=1)
+        # Standard binary margin scoring: strongest positive vs strongest competing negative
+        pos_best = np.max(pos_sim, axis=1)  # [M]
+        neg_best = np.max(neg_sim, axis=1)  # [M]
+        diff = np.clip((pos_best - neg_best) * 45.0, -20.0, 20.0)
+        probs = 1.0 / (1.0 + np.exp(-diff))
+        # Suppress low-absolute-similarity noise (e.g. blank or corrupted images)
+        probs = np.where(pos_best >= 0.20, probs, probs * 0.5)
 
         hits: list[tuple[float, dict[str, Any]]] = []
         for score, it in zip(probs, matched_items):
