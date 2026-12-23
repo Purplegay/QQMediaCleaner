@@ -1335,6 +1335,7 @@ def make_handler(state: AppState):
             if path == "/api/ai/recommend":
                 fav_folder = (qs.get("fav_folder") or ["all"])[0]
                 min_kb = float((qs.get("min_kb") or ["100"])[0] or 0)
+                seed = max(0, int((qs.get("seed") or ["0"])[0] or 0))
                 hide_vt = (qs.get("hide_video_thumbs") or ["1"])[0] == "1"
                 page = max(1, int((qs.get("page") or ["1"])[0] or 1))
                 page_size = min(120, max(10, int((qs.get("page_size") or ["48"])[0] or 48)))
@@ -1358,6 +1359,7 @@ def make_handler(state: AppState):
                         dislike_keys=dislikes,
                         exclude_keys=all_favs | dismissed,
                         min_kb=min_kb,
+                        seed=seed,
                         page=page,
                         page_size=page_size,
                     )

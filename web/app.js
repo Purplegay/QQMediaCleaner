@@ -49,6 +49,7 @@ const state = {
   trashEntries: [],
   recFavFolder: "all",
   recMinKb: "100",
+  recSeed: 0,
   recPage: 1,
   recItems: [],
   simPage: 1,
@@ -1712,6 +1713,7 @@ async function loadDiscoverFeed() {
   const qs = new URLSearchParams({
     fav_folder: state.recFavFolder,
     min_kb: state.recMinKb,
+    seed: String(state.recSeed),
     hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     page: String(state.recPage),
     page_size: "48",
@@ -2522,9 +2524,11 @@ function bindEvents() {
     loadDiscoverFeed();
   });
   $("btnRecRefresh").addEventListener("click", () => {
+    state.recSeed = Math.floor(Math.random() * 1000000) + 1;
     state.recPage = 1;
     loadDiscoverFeed();
-    showToast("已按最新收藏与不喜欢记录重新计算推荐！");
+    $("recMasonryWrap").scrollTo({ top: 0, behavior: "smooth" });
+    showToast("已为你换一批新的高匹配推荐！");
   });
   $("btnRecClearDismissed").addEventListener("click", async () => {
     if (!window.confirm("确定要清空所有「中立跳过」记录并恢复显示吗？")) return;

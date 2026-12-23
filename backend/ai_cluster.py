@@ -1119,6 +1119,7 @@ class LocalAIClusterEngine:
         dislike_keys: set[str],
         exclude_keys: set[str] | None = None,
         min_kb: float = 0.0,
+        seed: int = 0,
         page: int = 1,
         page_size: int = 50,
     ) -> dict[str, Any]:
@@ -1186,14 +1187,21 @@ class LocalAIClusterEngine:
         else:
             raw_score = like_score
 
+        # When user clicks "换一批" (seed > 0), add controlled exploration jitter within high-taste pool
+        rank_score = raw_score
+        if seed > 0:
+            rng = np.random.default_rng(seed)
+            jitter = rng.normal(0.0, 0.045, size=len(raw_score)).astype(np.float32)
+            rank_score = raw_score + jitter
+
         # Normalize display match percentage intuitively (0 ~ 99.5%)
-        order = np.argsort(-raw_score)
+        order = np.argsort(-rank_score)
         total = len(order)
         start = (page - 1) * page_size
         page_idx = order[start : start + page_size]
 
-        top_val = float(raw_score[order[0]]) if total > 0 else 1.0
-        min_val = float(raw_score[order[-1]]) if total > 0 else 0.0
+        top_val = float(np.max(raw_score)) if total > 0 else 1.0
+        min_val = float(np.min(raw_score)) if total > 0 else 0.0
         span = max(0.08, top_val - min_val)
 
         page_items = []
