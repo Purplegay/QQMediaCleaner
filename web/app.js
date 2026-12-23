@@ -330,6 +330,40 @@ function syncSourceTabVisibility(summary) {
   }
 }
 
+function updateFavoriteBadge(count) {
+  const btn = $("btnMyFavorites");
+  if (btn) {
+    btn.textContent = `★ 我的收藏 (${count || 0})`;
+  }
+}
+
+function openMyFavoritesView() {
+  // Switch to normal media grid with clean filters showing ALL favorited items
+  state.onlyFav = true;
+  state.onlyDup = false;
+  state.mediaType = "all";
+  state.month = "all";
+  state.minMb = "0";
+  state.itemSearch = "";
+  state.activeSourceId = "all";
+  state.activeFeatureId = "all";
+  state.page = 1;
+
+  $("filterOnlyFav").checked = true;
+  $("filterOnlyDup").checked = false;
+  $("filterMediaType").value = "all";
+  $("filterMonth").value = "all";
+  $("filterMinMb").value = "0";
+  $("itemSearchInput").value = "";
+
+  if (state.sidebarMode === "session" || state.sidebarMode === "ai") {
+    switchSidebarMode(hasRealSourceGroups(state.summary) ? "source" : "feature");
+  } else {
+    renderGroupList();
+    loadItems();
+  }
+}
+
 function applySummary(summary) {
   state.summary = summary;
   if (Array.isArray(summary.feature_groups)) {
@@ -342,6 +376,7 @@ function applySummary(summary) {
   $("statImageCount").textContent = String(stats.image_count || 0);
   $("statVideoCount").textContent = String(stats.video_count || 0);
   $("statGroupCount").textContent = String((summary.groups || []).length);
+  updateFavoriteBadge(summary.favorite_count || 0);
 
   // Months select
   const monthSel = $("filterMonth");
@@ -700,7 +735,9 @@ async function loadItems() {
 
   const activeGroup = (state.summary?.groups || []).find((g) => g.source_id === state.activeSourceId);
   const activeFeat = (state.featureGroups || []).find((f) => f.feature_id === state.activeFeatureId);
-  if (state.sidebarMode === "feature") {
+  if (state.onlyFav) {
+    $("activeGroupTitle").textContent = "★ 我的收藏（受防误删保护）";
+  } else if (state.sidebarMode === "feature") {
     $("activeGroupTitle").textContent = activeFeat ? activeFeat.label : "全部智能特征";
   } else if (state.sidebarMode === "month") {
     $("activeGroupTitle").textContent = state.month === "all" ? "全部月份" : `${state.month} 月份`;
@@ -892,7 +929,8 @@ function openPreview(item) {
 async function toggleFavorite(itemIds, favorite) {
   if (!itemIds.length) return;
   try {
-    await apiPost("/api/favorite", { item_ids: itemIds, favorite });
+    const res = await apiPost("/api/favorite", { item_ids: itemIds, favorite });
+    updateFavoriteBadge(res.favorite_count);
     showToast(favorite ? `★ 已收藏 ${itemIds.length} 项（批量删除和去重将自动保护）` : `已取消收藏 ${itemIds.length} 项`);
     if (state.sidebarMode === "session") {
       await loadSessions();
@@ -1599,6 +1637,9 @@ function bindEvents() {
   $("btnDeletePermanent").addEventListener("click", () =>
     performDelete([...state.selectedIds], true)
   );
+
+  // Topbar My Favorites direct entry
+  $("btnMyFavorites").addEventListener("click", openMyFavoritesView);
 
   // Settings modal & recycle-confirm quick toggle
   $("chkSkipRecycleConfirm").addEventListener("change", (e) => {
