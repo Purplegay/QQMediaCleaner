@@ -44,6 +44,8 @@ const state = {
   hideVideoThumbs: false,
   autoIncrementalAi: true,
   hoverPreviewSec: 1.2,
+  trashExpireDays: 7,
+  trashEntries: [],
   hoverTimer: null,
   incrementalTimer: null,
   expandedAiParents: new Set(["beauty"]),
@@ -167,6 +169,9 @@ function applySavedPrefsToForm(prefs) {
   if (typeof prefs.hover_preview_sec === "number" && prefs.hover_preview_sec >= 0) {
     state.hoverPreviewSec = prefs.hover_preview_sec;
   }
+  if (typeof prefs.trash_expire_days === "number" && prefs.trash_expire_days >= 0) {
+    state.trashExpireDays = prefs.trash_expire_days;
+  }
   if (prefs.ai_sort) {
     state.aiSort = prefs.ai_sort;
     $("aiSort").value = prefs.ai_sort;
@@ -189,6 +194,7 @@ function syncSettingsUI() {
   $("setHideVideoThumbs").checked = state.hideVideoThumbs;
   $("setAutoIncrementalAi").checked = state.autoIncrementalAi;
   $("setHoverPreviewSec").value = String(state.hoverPreviewSec);
+  $("setTrashExpireDays").value = String(state.trashExpireDays);
   $("filterHideVideoThumbs").checked = state.hideVideoThumbs;
   $("aiHideVideoThumbs").checked = state.hideVideoThumbs;
 
@@ -214,6 +220,7 @@ async function init() {
         await loadItems();
       }
       triggerAutoIncrementalAiOnReady();
+      autoPurgeExpiredTrash();
     } else if (prefs.account_dir || state.accounts.length > 0) {
       const targetDir = prefs.account_dir || state.accounts[0].account_dir;
       $("cfgAccountDir").value = targetDir;
@@ -307,6 +314,7 @@ async function runScan(payload) {
   applySummary(summary);
   await loadItems();
   showToast(`扫描完成：共 ${summary.stats?.item_count || 0} 项`);
+  autoPurgeExpiredTrash();
   triggerAutoIncrementalAiOnReady();
 }
 
@@ -464,6 +472,156 @@ function openMyFavoritesView() {
   }
 }
 
+function updateTrashBadge(summaryObj) {
+  const btn = $("btnTrashBin");
+  const cnt = summaryObj?.count || 0;
+  if (btn) {
+    btn.textContent = `♻ 回收站 (${cnt})`;
+  }
+}
+
+async function autoPurgeExpiredTrash() {
+  if (!state.summary || state.summary.is_demo || state.trashExpireDays <= 0) return;
+  try {
+    const res = await apiPost("/api/trash/purge-expired", { expire_days: state.trashExpireDays });
+    if (res.state) updateTrashBadge(res.state.trash_summary);
+    if (res.purged_count > 0) {
+      showToast(`已自动清理 ${res.purged_count} 个超过 ${state.trashExpireDays} 天的回收站文件，释放 ${formatBytes(res.freed_bytes)}`);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function openTrashModal() {
+  $("trashModal").classList.remove("hidden");
+  await loadTrashList();
+}
+
+async function loadTrashList() {
+  $("trashSummaryText").textContent = "正在加载内置回收站...";
+  $("trashGrid").innerHTML = "";
+  try {
+    const res = await apiGet("/api/trash");
+    state.trashEntries = res.entries || [];
+    updateTrashBadge(res.summary);
+    const expireHint =
+      state.trashExpireDays > 0
+        ? `当前策略：超过 ${state.trashExpireDays} 天后下次启动自动删除（可在「⚙ 设置」中调整）`
+        : "当前策略：永不自动删除（可在「⚙ 设置」中开启定时清理）";
+    $("trashSummaryText").innerHTML =
+      `共 <strong>${res.summary?.count || 0}</strong> 项 · 占用 <strong>${formatBytes(res.summary?.total_bytes || 0)}</strong><br/><span class="muted">${expireHint}</span>`;
+
+    if (!state.trashEntries.length) {
+      $("trashGrid").innerHTML = `<div class="empty-hint" style="grid-column:1/-1;">回收站空空如也</div>`;
+      return;
+    }
+
+    const nowSec = Date.now() / 1000;
+    $("trashGrid").innerHTML = state.trashEntries
+      .map((e) => {
+        const mediaHtml =
+          e.is_video_file && !e.thumb_trash_path
+            ? `<video src="/api/trash/media?id=${encodeURIComponent(e.trash_id)}&variant=ori" preload="auto" muted playsinline onloadedmetadata="if(this.duration>0.1)this.currentTime=0.1" onseeked="this.pause()"></video>`
+            : `<img src="/api/trash/media?id=${encodeURIComponent(e.trash_id)}&variant=thumb" alt="" loading="lazy" />`;
+        let remainTag = "永久保留";
+        if (state.trashExpireDays > 0) {
+          const leftDays = Math.max(0, state.trashExpireDays - (nowSec - (e.deleted_at || nowSec)) / 86400);
+          remainTag = leftDays >= 1 ? `剩 ${leftDays.toFixed(1)} 天` : `即将清理`;
+        }
+        return `
+          <div class="trash-card">
+            <div class="trash-thumb-box" data-trash-preview="${escapeHtml(e.trash_id)}">
+              <span class="media-type-tag">${escapeHtml(remainTag)}</span>
+              <span class="media-size-tag">${formatBytes(e.total_size)}</span>
+              ${mediaHtml}
+            </div>
+            <div class="trash-card-foot">
+              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(e.filename)}">${escapeHtml(e.filename)}</div>
+              <div class="muted">${formatTime(e.deleted_at)}</div>
+              <div class="trash-card-btns">
+                <button class="btn btn-sm btn-secondary" data-trash-restore="${escapeHtml(e.trash_id)}">↩ 还原</button>
+                <button class="btn btn-sm btn-danger-soft" data-trash-del="${escapeHtml(e.trash_id)}">✕ 删掉</button>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    $("trashGrid").querySelectorAll("[data-trash-preview]").forEach((box) => {
+      box.addEventListener("click", () => {
+        const entry = state.trashEntries.find((x) => x.trash_id === box.dataset.trashPreview);
+        if (!entry) return;
+        const stage = $("previewStage");
+        const url = `/api/trash/media?id=${encodeURIComponent(entry.trash_id)}&variant=ori`;
+        $("previewTitle").textContent = `♻ 回收站预览 · ${entry.filename}`;
+        stage.innerHTML = entry.is_video_file
+          ? `<video src="${url}" controls autoplay playsinline></video>`
+          : `<img src="${url}" alt="${escapeHtml(entry.filename)}" />`;
+        $("previewMeta").innerHTML = `
+          <div class="meta-kv"><span>状态</span><strong style="color:#fbbf24;">位于软件内置回收站</strong></div>
+          <div class="meta-kv"><span>移入时间</span><strong>${formatTime(entry.deleted_at)}</strong></div>
+          <div class="meta-kv"><span>体积</span><strong>${formatBytes(entry.total_size)}</strong></div>
+          <div class="meta-kv"><span>原始路径</span><code>${escapeHtml(entry.orig_path)}</code></div>
+          <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px;">
+            <button class="btn btn-primary" id="btnTrashPrevRestore">↩ 还原到原 QQ 目录</button>
+            <button class="btn btn-danger" id="btnTrashPrevDel">✕ 彻底删除</button>
+          </div>
+        `;
+        $("btnTrashPrevRestore").onclick = async () => {
+          await restoreTrash([entry.trash_id]);
+          $("previewModal").classList.add("hidden");
+        };
+        $("btnTrashPrevDel").onclick = async () => {
+          await deleteTrashPermanent([entry.trash_id], false);
+          $("previewModal").classList.add("hidden");
+        };
+        $("previewModal").classList.remove("hidden");
+      });
+    });
+
+    $("trashGrid").querySelectorAll("[data-trash-restore]").forEach((btn) => {
+      btn.addEventListener("click", () => restoreTrash([btn.dataset.trashRestore]));
+    });
+    $("trashGrid").querySelectorAll("[data-trash-del]").forEach((btn) => {
+      btn.addEventListener("click", () => deleteTrashPermanent([btn.dataset.trashDel], false));
+    });
+  } catch (err) {
+    $("trashSummaryText").textContent = `加载回收站失败：${err.message}`;
+  }
+}
+
+async function restoreTrash(trashIds) {
+  if (!trashIds.length) return;
+  try {
+    const res = await apiPost("/api/trash/restore", { trash_ids: trashIds });
+    if (res.state) applySummary(res.state);
+    showToast(`已成功还原 ${res.restored_count} 项到原 QQ 目录`);
+    await loadTrashList();
+    if (state.sidebarMode === "ai") await refreshAiStatus(true);
+    else if (state.sidebarMode === "session") await loadSessions();
+    else await loadItems();
+  } catch (err) {
+    showToast(`还原失败：${err.message}`);
+  }
+}
+
+async function deleteTrashPermanent(trashIds, deleteAll) {
+  const msg = deleteAll
+    ? "确定要【清空回收站】并彻底物理删除全部文件吗？此操作不可恢复！"
+    : `确定要彻底物理删除这 ${trashIds.length} 项吗？此操作不可恢复！`;
+  if (!window.confirm(msg)) return;
+  try {
+    const res = await apiPost("/api/trash/delete", { trash_ids: trashIds, all: deleteAll });
+    if (res.state) applySummary(res.state);
+    showToast(`已彻底删除 ${res.deleted_count} 项，释放 ${formatBytes(res.freed_bytes)}`);
+    await loadTrashList();
+  } catch (err) {
+    showToast(`彻底删除失败：${err.message}`);
+  }
+}
+
 function applySummary(summary) {
   state.summary = summary;
   if (Array.isArray(summary.feature_groups)) {
@@ -477,6 +635,7 @@ function applySummary(summary) {
   $("statVideoCount").textContent = String(stats.video_count || 0);
   $("statGroupCount").textContent = String((summary.groups || []).length);
   updateFavoriteBadge(summary.favorite_count || 0, summary.fav_folders || null);
+  updateTrashBadge(summary.trash_summary);
 
   // Months select
   const monthSel = $("filterMonth");
@@ -1952,8 +2111,17 @@ function bindEvents() {
     performDelete([...state.selectedIds], true)
   );
 
-  // Topbar My Favorites direct entry
+  // Topbar My Favorites & Built-in Trash Bin
   $("btnMyFavorites").addEventListener("click", openMyFavoritesView);
+  $("btnTrashBin").addEventListener("click", openTrashModal);
+  $("btnCloseTrash").addEventListener("click", () => $("trashModal").classList.add("hidden"));
+  $("btnTrashRestoreAll").addEventListener("click", () => {
+    const allIds = state.trashEntries.map((e) => e.trash_id);
+    if (allIds.length) restoreTrash(allIds);
+  });
+  $("btnTrashEmptyAll").addEventListener("click", () => {
+    if (state.trashEntries.length) deleteTrashPermanent([], true);
+  });
 
   // Settings modal & recycle-confirm quick toggle
   $("chkSkipRecycleConfirm").addEventListener("change", (e) => {
@@ -1980,6 +2148,7 @@ function bindEvents() {
     state.hideVideoThumbs = $("setHideVideoThumbs").checked;
     state.autoIncrementalAi = $("setAutoIncrementalAi").checked;
     state.hoverPreviewSec = Number($("setHoverPreviewSec").value) || 0;
+    state.trashExpireDays = Number($("setTrashExpireDays").value) || 0;
     savePrefs({
       skip_recycle_confirm: state.skipRecycleConfirm,
       skip_favorites_on_delete: state.skipFavoritesOnDelete,
@@ -1990,6 +2159,7 @@ function bindEvents() {
       hide_video_thumbs: state.hideVideoThumbs,
       auto_incremental_ai: state.autoIncrementalAi,
       hover_preview_sec: state.hoverPreviewSec,
+      trash_expire_days: state.trashExpireDays,
     });
     syncSettingsUI();
     setupIncrementalWatcher();
@@ -2014,6 +2184,7 @@ function bindEvents() {
     state.hideVideoThumbs = false;
     state.autoIncrementalAi = true;
     state.hoverPreviewSec = 1.2;
+    state.trashExpireDays = 7;
     setupIncrementalWatcher();
     $("chkIncludeThumbs").checked = true;
     syncSettingsUI();

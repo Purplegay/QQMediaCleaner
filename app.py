@@ -26,6 +26,7 @@ from backend.feature_analyzer import build_feature_groups
 from backend.qqnt_scanner import detect_qqnt_accounts, extract_media_key, scan_qqnt_media
 from backend.safe_cleaner import delete_media_files, is_path_within
 from backend.source_resolver import SourceResolver, detect_image_mime
+from backend.trash_vault import TrashVault
 
 APP_ROOT = Path(__file__).resolve().parent
 WEB_DIR = APP_ROOT / "web"
@@ -63,6 +64,7 @@ class AppState:
         self.fav_folders: list[str] = list(DEFAULT_FAV_FOLDERS)
         self.favorites: dict[str, str] = {}
         self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
+        self.trash_vault = TrashVault(data_dir=DATA_DIR)
 
     def scan(
         self,
@@ -142,6 +144,7 @@ class AppState:
                 "is_demo": self.is_demo,
                 "favorite_count": len(self.favorites),
                 "fav_folders": self._compute_fav_folder_stats_locked(),
+                "trash_summary": self.trash_vault.summary(self.account_dir) if self.account_dir else {"count": 0, "total_bytes": 0},
                 "stats": self.stats,
                 "groups": self.groups,
                 "months": self.months,
@@ -266,6 +269,7 @@ class AppState:
         with self.lock:
             if not self.nt_data_dir:
                 raise ValueError("尚未扫描任何 QQ 媒体目录")
+            target_items: list[dict[str, Any]] = []
             target_paths: list[str] = []
             skipped_fav_count = 0
             for iid in item_ids:
@@ -275,13 +279,23 @@ class AppState:
                 if skip_favorites and it.get("media_key") in self.favorites:
                     skipped_fav_count += 1
                     continue
+                target_items.append(it)
                 target_paths.append(it["path"])
                 if include_thumbs:
                     for th in it.get("linked_thumbs", []):
                         target_paths.append(th["path"])
             nt_data_dir = self.nt_data_dir
+            account_dir = self.account_dir
 
-        res = delete_media_files(target_paths, allowed_root=nt_data_dir, permanent=permanent)
+        if permanent:
+            res = delete_media_files(target_paths, allowed_root=nt_data_dir, permanent=True)
+        else:
+            res = self.trash_vault.move_items_to_trash(
+                account_dir=account_dir,
+                items=target_items,
+                allowed_root=nt_data_dir,
+                include_thumbs=include_thumbs,
+            )
         res["skipped_favorites"] = skipped_fav_count
 
         # Refresh in-memory state by removing deleted files
@@ -1072,6 +1086,39 @@ def make_handler(state: AppState):
                 self._send_json(state.inspect_junk_caches())
                 return
 
+            if path == "/api/trash":
+                with state.lock:
+                    acc = state.account_dir
+                entries = state.trash_vault.list_entries(acc) if acc else []
+                self._send_json({
+                    "entries": entries,
+                    "summary": state.trash_vault.summary(acc) if acc else {"count": 0, "total_bytes": 0},
+                })
+                return
+
+            if path == "/api/trash/media":
+                tid = (qs.get("id") or [""])[0]
+                variant = (qs.get("variant") or ["thumb"])[0]
+                with state.lock:
+                    acc = state.account_dir
+                entry = state.trash_vault.get_entry(acc, tid) if acc else None
+                if not entry:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                target = Path(
+                    entry["thumb_trash_path"]
+                    if (variant == "thumb" and entry.get("thumb_trash_path"))
+                    else entry["trash_path"]
+                )
+                if not target.is_file():
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                ctype, _ = mimetypes.guess_type(str(target))
+                if not ctype:
+                    ctype = detect_image_mime(target) if not entry.get("is_video_file") else "video/mp4"
+                self._serve_file_with_range(target, ctype)
+                return
+
             if path == "/api/features":
                 sync = (qs.get("sync") or ["0"])[0] == "1"
                 self._send_json(state.get_feature_status(sync=sync))
@@ -1312,6 +1359,41 @@ def make_handler(state: AppState):
                     self._send_json(res)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/trash/restore":
+                trash_ids = body.get("trash_ids") or []
+                if not isinstance(trash_ids, list) or not trash_ids:
+                    self._send_json({"error": "未选择要还原的项"}, status=400)
+                    return
+                with state.lock:
+                    acc = state.account_dir
+                res = state.trash_vault.restore_entries(acc, [str(x) for x in trash_ids])
+                # Incrementally add restored files back into current memory view
+                state.incremental_sync_new_media(auto_ai_index=False)
+                res["state"] = state.summary()
+                self._send_json(res)
+                return
+
+            if path == "/api/trash/delete":
+                trash_ids = body.get("trash_ids") or []
+                delete_all = bool(body.get("all", False))
+                with state.lock:
+                    acc = state.account_dir
+                res = state.trash_vault.delete_permanently(
+                    acc, trash_ids=[str(x) for x in trash_ids], delete_all=delete_all
+                )
+                res["state"] = state.summary()
+                self._send_json(res)
+                return
+
+            if path == "/api/trash/purge-expired":
+                expire_days = float(body.get("expire_days", 7) or 0)
+                with state.lock:
+                    acc = state.account_dir
+                res = state.trash_vault.purge_expired(acc, expire_days=expire_days)
+                res["state"] = state.summary()
+                self._send_json(res)
                 return
 
             if path == "/api/reveal":

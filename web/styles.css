@@ -584,6 +584,53 @@ body {
   opacity: 1;
 }
 
+.trash-grid {
+  max-height: 58vh;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+
+.trash-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.trash-thumb-box {
+  position: relative;
+  height: 130px;
+  background: #020617;
+  cursor: pointer;
+}
+
+.trash-thumb-box img,
+.trash-thumb-box video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.trash-card-foot {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.trash-card-btns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
 .media-thumb-box {
   position: relative;
   width: 100%;

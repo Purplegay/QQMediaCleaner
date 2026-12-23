@@ -281,6 +281,37 @@ class TestQQMediaCleaner(unittest.TestCase):
             self.assertEqual(prot_res["deleted_count"], 0)
             self.assertEqual(prot_res["skipped_favorites"], 1)
             self.assertTrue(Path(fav_target["path"]).exists())
+
+            # 11. App built-in Trash Vault: move to trash -> preview -> restore -> auto-purge expired
+            trash_target = next(it for it in state.items if it["media_key"] != fav_target["media_key"])
+            orig_path = Path(trash_target["path"])
+            to_trash_req = urllib.request.Request(
+                f"{base}/api/delete",
+                data=json.dumps({"item_ids": [trash_target["id"]], "permanent": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(to_trash_req) as resp:
+                t_res = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(t_res["mode"], "app_trash")
+            self.assertFalse(orig_path.exists())
+
+            with urllib.request.urlopen(f"{base}/api/trash") as resp:
+                t_list = json.loads(resp.read().decode("utf-8"))
+            self.assertGreaterEqual(len(t_list["entries"]), 1)
+            tid = t_list["entries"][0]["trash_id"]
+
+            # Restore back to original QQ path
+            rest_req = urllib.request.Request(
+                f"{base}/api/trash/restore",
+                data=json.dumps({"trash_ids": [tid]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(rest_req) as resp:
+                r_res = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(r_res["restored_count"], 1)
+            self.assertTrue(orig_path.exists())
         finally:
             server.shutdown()
             server.server_close()

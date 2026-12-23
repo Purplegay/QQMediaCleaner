@@ -39,9 +39,10 @@
 
       <div class="topbar-actions">
         <button class="btn btn-warning" id="btnMyFavorites">★ 我的收藏 (0)</button>
-        <button class="btn btn-secondary" id="btnAutoDedup">一键去重</button>
-        <button class="btn btn-secondary" id="btnJunkClean">清日志/缓存</button>
-        <button class="btn btn-accent" id="btnBatchMatch">MD5 反查</button>
+        <button class="btn btn-secondary" id="btnTrashBin">♻ 回收站 (0)</button>
+        <button class="btn btn-secondary" id="btnAutoDedup">去重</button>
+        <button class="btn btn-secondary" id="btnJunkClean">清日志</button>
+        <button class="btn btn-accent" id="btnBatchMatch">MD5反查</button>
         <button class="btn btn-secondary" id="btnSettings">⚙ 设置</button>
         <button class="btn btn-primary" id="btnConfig">数据源</button>
       </div>
@@ -482,6 +483,17 @@
           <input type="checkbox" id="setIncludeThumbs" checked />
           <span>删除原图/视频时默认连带清理缩略图</span>
         </label>
+        <div class="form-group">
+          <label>内置回收站自动过期删除（下次打开软件自动清理）</label>
+          <select id="setTrashExpireDays" class="select full-width">
+            <option value="0">从不自动删除（永久保留直到手动清空）</option>
+            <option value="1">1 天后自动删除</option>
+            <option value="3">3 天后自动删除</option>
+            <option value="7" selected>7 天后自动删除（推荐）</option>
+            <option value="15">15 天后自动删除</option>
+            <option value="30">30 天后自动删除</option>
+          </select>
+        </div>
 
         <div class="settings-section-title">浏览与分组显示</div>
         <div class="form-group">
@@ -533,6 +545,26 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-primary" id="btnSaveSettings">保存并生效</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 内置可视化回收站弹窗 -->
+  <div class="modal-backdrop hidden" id="trashModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2>♻ 软件内置回收站（可回看 · 可随时还原）</h2>
+        <button class="icon-btn" id="btnCloseTrash">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="dedup-top-bar">
+          <div id="trashSummaryText" class="match-summary">正在加载回收站...</div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm btn-secondary" id="btnTrashRestoreAll">↩ 全部还原</button>
+            <button class="btn btn-sm btn-danger" id="btnTrashEmptyAll">清空回收站（彻底删除）</button>
+          </div>
+        </div>
+        <div class="trash-grid" id="trashGrid"></div>
       </div>
     </div>
   </div>
