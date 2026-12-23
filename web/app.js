@@ -1610,6 +1610,144 @@ function clearSelection() {
   updateActionBar();
 }
 
+function setupPreviewImageZoom(img) {
+  if (typeof state._previewZoomCleanup === "function") {
+    state._previewZoomCleanup();
+    state._previewZoomCleanup = null;
+  }
+  if (!img) return;
+
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let dragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let startTx = 0;
+  let startTy = 0;
+
+  const resetBtn = $("btnZoomReset");
+  const zoomInBtn = $("btnZoomIn");
+  const zoomOutBtn = $("btnZoomOut");
+
+  const applyTransform = () => {
+    if (scale <= 1.01) {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+    }
+    img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+    img.classList.toggle("zoomed", scale > 1);
+    if (resetBtn) {
+      resetBtn.textContent = `${Math.round(scale * 100)}%`;
+    }
+  };
+
+  const zoomAt = (nextScale, clientX, clientY) => {
+    const clamped = Math.max(1, Math.min(8, nextScale));
+    if (clamped <= 1.01) {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+      applyTransform();
+      return;
+    }
+    const rect = img.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const ratio = clamped / scale;
+    // Keep the image point under cursor stationary while zooming
+    tx = tx * ratio + (clientX - cx) * (1 - ratio);
+    ty = ty * ratio + (clientY - cy) * (1 - ratio);
+    scale = clamped;
+    applyTransform();
+  };
+
+  const onWheel = (e) => {
+    const rect = img.getBoundingClientRect();
+    const insideImg =
+      e.clientX >= rect.left &&
+      e.clientX <= rect.right &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom;
+    if (!insideImg) return; // Outside image bounds -> keep outer scroll/move behavior
+    e.preventDefault();
+    e.stopPropagation();
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    zoomAt(scale * factor, e.clientX, e.clientY);
+  };
+
+  const onMouseDown = (e) => {
+    if (e.button !== 0 || scale <= 1) return;
+    e.preventDefault();
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    startTx = tx;
+    startTy = ty;
+    img.classList.add("dragging");
+  };
+
+  const onMouseMove = (e) => {
+    if (!dragging) return;
+    tx = startTx + (e.clientX - dragStartX);
+    ty = startTy + (e.clientY - dragStartY);
+    applyTransform();
+  };
+
+  const onMouseUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    img.classList.remove("dragging");
+  };
+
+  const onDblClick = (e) => {
+    e.preventDefault();
+    if (scale > 1.05) {
+      zoomAt(1, e.clientX, e.clientY);
+    } else {
+      zoomAt(2.5, e.clientX, e.clientY);
+    }
+  };
+
+  img.addEventListener("wheel", onWheel, { passive: false });
+  img.addEventListener("mousedown", onMouseDown);
+  img.addEventListener("dblclick", onDblClick);
+  window.addEventListener("mousemove", onMouseMove);
+  window.addEventListener("mouseup", onMouseUp);
+
+  if (resetBtn) {
+    resetBtn.onclick = () => {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+      applyTransform();
+    };
+  }
+  if (zoomInBtn) {
+    zoomInBtn.onclick = () => {
+      const rect = img.getBoundingClientRect();
+      zoomAt(scale * 1.35, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    };
+  }
+  if (zoomOutBtn) {
+    zoomOutBtn.onclick = () => {
+      const rect = img.getBoundingClientRect();
+      zoomAt(scale / 1.35, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    };
+  }
+
+  applyTransform();
+
+  state._previewZoomCleanup = () => {
+    img.removeEventListener("wheel", onWheel);
+    img.removeEventListener("mousedown", onMouseDown);
+    img.removeEventListener("dblclick", onDblClick);
+    window.removeEventListener("mousemove", onMouseMove);
+    window.removeEventListener("mouseup", onMouseUp);
+  };
+}
+
 function openPreview(item, listContext = null) {
   if (Array.isArray(listContext) && listContext.length > 0) {
     state.previewList = listContext;
@@ -1632,12 +1770,16 @@ function openPreview(item, listContext = null) {
   $("btnPreviewNext").classList.toggle("hidden", !canNav);
 
   const stage = $("previewStage");
+  const zoomBar = $("previewZoomBar");
   const keyParam = item.media_key ? `&k=${encodeURIComponent(item.media_key)}` : "";
   const mediaUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}&variant=ori`;
   if (item.is_video_file) {
     stage.innerHTML = `<video src="${mediaUrl}" controls autoplay playsinline></video>`;
+    if (zoomBar) zoomBar.classList.add("hidden");
   } else {
-    stage.innerHTML = `<img src="${mediaUrl}" alt="${escapeHtml(item.filename)}" />`;
+    stage.innerHTML = `<img class="zoomable" id="previewZoomImg" src="${mediaUrl}" alt="${escapeHtml(item.filename)}" draggable="false" />`;
+    if (zoomBar) zoomBar.classList.remove("hidden");
+    setupPreviewImageZoom($("previewZoomImg"));
   }
 
   const meta = $("previewMeta");
