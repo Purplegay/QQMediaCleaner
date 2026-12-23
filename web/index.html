@@ -233,6 +233,13 @@
               <option value="0.92">相似度 ≥ 92%（宽松相似）</option>
               <option value="0.88">相似度 ≥ 88%（连拍 / 同场景）</option>
             </select>
+            <select id="simSort" class="select">
+              <option value="save_desc" selected>按可释放空间最大优先</option>
+              <option value="max_size_desc">按单张体积最大优先</option>
+              <option value="count_desc">按相似张数最多优先</option>
+              <option value="sim_desc">按相似度最高优先</option>
+              <option value="time_desc">按最新时间优先</option>
+            </select>
             <label class="checkbox-inline" title="排除 GIF / WEBP 动图与表情包，避免同底图模板误判相似">
               <input type="checkbox" id="simExcludeGif" checked />
               <span>排除 GIF/动图</span>

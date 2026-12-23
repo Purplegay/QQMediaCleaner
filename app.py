@@ -1375,6 +1375,7 @@ def make_handler(state: AppState):
 
             if path == "/api/ai/similar":
                 threshold = max(0.80, min(0.995, float((qs.get("threshold") or ["0.95"])[0] or 0.95)))
+                sort_by = (qs.get("sort") or ["save_desc"])[0]
                 hide_vt = (qs.get("hide_video_thumbs") or ["1"])[0] == "1"
                 exclude_gif = (qs.get("exclude_gif") or ["1"])[0] == "1"
                 page = max(1, int((qs.get("page") or ["1"])[0] or 1))
@@ -1392,6 +1393,7 @@ def make_handler(state: AppState):
                         items=items_ref,
                         favorites=favs,
                         threshold=threshold,
+                        sort_by=sort_by,
                         page=page,
                         page_size=page_size,
                     )

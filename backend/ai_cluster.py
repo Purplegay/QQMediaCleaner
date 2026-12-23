@@ -1227,6 +1227,7 @@ class LocalAIClusterEngine:
         items: list[dict[str, Any]],
         favorites: set[str] | None = None,
         threshold: float = 0.95,
+        sort_by: str = "save_desc",
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
@@ -1338,16 +1339,32 @@ class LocalAIClusterEngine:
                     "sim_pct": sim_pct,
                 })
 
+            max_item_bytes = max(int(x.get("total_size", x.get("size", 0))) for x in grp_items)
+            latest_mtime = max(float(x.get("mtime", 0.0)) for x in grp_items)
+            max_sim_pct = max((m["sim_pct"] for m in members[1:]), default=100.0)
+
             groups.append({
                 "group_id": f"sim_{keep_it['id']}",
                 "count": len(grp_items),
                 "save_bytes": save_bytes,
+                "max_item_bytes": max_item_bytes,
+                "latest_mtime": latest_mtime,
+                "max_sim_pct": max_sim_pct,
                 "keep_id": keep_it["id"],
                 "remove_ids": [x["id"] for x in remove_its],
                 "members": members,
             })
 
-        groups.sort(key=lambda g: (g["save_bytes"], g["count"]), reverse=True)
+        if sort_by == "max_size_desc":
+            groups.sort(key=lambda g: (g["max_item_bytes"], g["save_bytes"]), reverse=True)
+        elif sort_by == "count_desc":
+            groups.sort(key=lambda g: (g["count"], g["save_bytes"]), reverse=True)
+        elif sort_by == "sim_desc":
+            groups.sort(key=lambda g: (g["max_sim_pct"], g["save_bytes"]), reverse=True)
+        elif sort_by == "time_desc":
+            groups.sort(key=lambda g: (g["latest_mtime"], g["save_bytes"]), reverse=True)
+        else:
+            groups.sort(key=lambda g: (g["save_bytes"], g["count"]), reverse=True)
         start = (page - 1) * page_size
         return {
             "threshold": threshold,

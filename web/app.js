@@ -54,6 +54,7 @@ const state = {
   recItems: [],
   simPage: 1,
   simThreshold: "0.95",
+  simSort: "save_desc",
   simExcludeGif: true,
   simCollapsedIds: new Set(),
   simRedundantIds: [],
@@ -1634,6 +1635,7 @@ async function loadSimilarGroups() {
   try {
     const qs = new URLSearchParams({
       threshold: state.simThreshold,
+      sort: state.simSort,
       hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
       exclude_gif: state.simExcludeGif ? "1" : "0",
       page: String(state.simPage),
@@ -2575,6 +2577,11 @@ function bindEvents() {
   // Similar image checker events
   $("simThreshold").addEventListener("change", (e) => {
     state.simThreshold = e.target.value;
+    state.simPage = 1;
+    loadSimilarGroups();
+  });
+  $("simSort").addEventListener("change", (e) => {
+    state.simSort = e.target.value;
     state.simPage = 1;
     loadSimilarGroups();
   });
