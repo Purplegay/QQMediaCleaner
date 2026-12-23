@@ -29,6 +29,7 @@ from backend.qqnt_scanner import extract_media_key, scan_qqnt_media
 from backend.safe_cleaner import delete_media_files, is_path_within
 from backend.source_resolver import SourceResolver, detect_image_mime
 from backend.trash_vault import TrashVault
+from backend.recommendations import RecommendationFeed
 
 APP_ROOT = Path(__file__).resolve().parent
 WEB_DIR = APP_ROOT / "web"
@@ -1357,9 +1358,18 @@ def _svg_avatar(name: str, stype: str) -> bytes:
     return svg.encode("utf-8")
 
 
-def make_handler(state: AppState):
+def make_handler(primary: AppState):
+    feed = RecommendationFeed(primary)
+
     class CleanerHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def handle(self) -> None:
+            try:
+                super().handle()
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                # Browsers cancel outstanding images and video ranges when switching feeds.
+                self.close_connection = True
 
         def log_message(self, format: str, *args: Any) -> None:
             # Keep console clean unless debug env is enabled
@@ -1415,7 +1425,7 @@ def make_handler(state: AppState):
                             self.wfile.write(chunk)
                             remaining -= len(chunk)
                     return
-                except Exception:
+                except ValueError:
                     pass
 
             self.send_response(HTTPStatus.OK)
@@ -1429,15 +1439,21 @@ def make_handler(state: AppState):
                     chunk = fh.read(65536)
                     if not chunk:
                         break
-                    try:
-                        self.wfile.write(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
-                        break
+                    self.wfile.write(chunk)
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
+
+            state = primary
+            if path in {"/api/media", "/api/avatar"} and "origin" in qs:
+                try:
+                    with feed.lock:
+                        state = feed.resolve(qs["origin"][0])
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=409)
+                    return
 
             if path == "/api/accounts":
                 custom_base = (qs.get("base") or [""])[0]
@@ -1564,43 +1580,10 @@ def make_handler(state: AppState):
                 return
 
             if path == "/api/ai/recommend":
-                fav_folder = (qs.get("fav_folder") or ["all"])[0]
-                min_kb = float((qs.get("min_kb") or ["100"])[0] or 0)
-                seed = max(0, int((qs.get("seed") or ["0"])[0] or 0))
-                hide_vt = (qs.get("hide_video_thumbs") or ["1"])[0] == "1"
-                page = max(1, int((qs.get("page") or ["1"])[0] or 1))
-                page_size = min(120, max(10, int((qs.get("page_size") or ["48"])[0] or 48)))
-                with state.lock:
-                    items_ref = [
-                        it
-                        for it in state.items
-                        if not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True)
-                    ]
-                    all_favs = set(state.favorites.keys())
-                    if fav_folder != "all":
-                        scope = state._fav_scope_locked(fav_folder)
-                        seed_favs = {k for k, f in state.favorites.items() if f in scope}
-                    else:
-                        seed_favs = all_favs
-                    dislikes = set(state.dislikes)
-                    dismissed = set(state.dismissed)
                 try:
-                    res = state.ai_engine.recommend(
-                        items=items_ref,
-                        fav_keys=seed_favs,
-                        dislike_keys=dislikes,
-                        exclude_keys=all_favs | dismissed,
-                        min_kb=min_kb,
-                        seed=seed,
-                        page=page,
-                        page_size=page_size,
-                    )
-                    for it in res["items"]:
-                        it["has_thumb"] = bool(it.get("thumb_path"))
-                        it["is_video_file"] = bool(it.get("is_video_file", it["media_type"] == "video"))
-                        it["is_favorite"] = False
-                        it["fav_folder"] = ""
-                    self._send_json(res)
+                    self._send_json(feed.query(qs))
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=400)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=500)
                 return
@@ -1756,6 +1739,28 @@ def make_handler(state: AppState):
                 self._send_json({"error": f"无效的 JSON 请求体: {exc}"}, status=400)
                 return
 
+            if "origin" in body:
+                if path not in {"/api/delete", "/api/favorite", "/api/dislike", "/api/dismiss", "/api/reveal"}:
+                    self._send_json({"error": "该操作不支持指定来源"}, status=400)
+                    return
+                with feed.lock:
+                    try:
+                        owner = feed.resolve(str(body["origin"]))
+                        ids = [body.get("item_id")] if path == "/api/reveal" else body.get("item_ids")
+                        if (body.get("clear_all") or not isinstance(ids, list) or not ids
+                                or any(str(i) not in owner.item_by_id for i in ids)):
+                            raise ValueError("媒体与来源不匹配，请刷新推荐")
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=409)
+                        return
+                    self._post_for_account(path, body, owner)
+            elif path in {"/api/scan", "/api/demo"}:
+                with feed.lock:
+                    self._post_for_account(path, body, primary)
+            else:
+                self._post_for_account(path, body, primary)
+
+        def _post_for_account(self, path, body, state):
             if path == "/api/scan":
                 account_dir = (body.get("account_dir") or "").strip()
                 if not account_dir:
@@ -1771,6 +1776,7 @@ def make_handler(state: AppState):
                         merge_thumbs=bool(body.get("merge_thumbs", True)),
                         is_demo=False,
                     )
+                    feed.reset()
                     self._send_json(summary)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=400)
@@ -1785,6 +1791,7 @@ def make_handler(state: AppState):
                         merge_thumbs=True,
                         is_demo=True,
                     )
+                    feed.reset()
                     self._send_json(summary)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=500)

@@ -266,6 +266,7 @@
         <!-- 猜你喜欢（Ins / 花瓣瀑布流）控制条 -->
         <div class="toolbar hidden" id="recToolbar">
           <div class="toolbar-left">
+            <select id="recSource" class="select" aria-label="推荐来源"></select>
             <select id="recFavFolder" class="select" title="按哪个收藏夹的品味推荐"></select>
             <select id="recMinKb" class="select">
               <option value="0">不限大小</option>
@@ -275,8 +276,8 @@
               <option value="1024">大于 1 MB</option>
             </select>
             <button class="btn btn-sm btn-primary" id="btnRecRefresh">🔄 换一批</button>
-            <button class="btn btn-sm btn-ghost" id="btnRecClearDismissed">重置跳过</button>
-            <button class="btn btn-sm btn-ghost" id="btnRecClearDislikes">重置不喜欢</button>
+            <button class="btn btn-sm btn-ghost" id="btnRecClearDismissed">重置当前账号跳过</button>
+            <button class="btn btn-sm btn-ghost" id="btnRecClearDislikes">重置当前账号不喜欢</button>
           </div>
           <div class="toolbar-right">
             <span class="muted" id="recMetaInfo">正在为您计算个性化推荐...</span>

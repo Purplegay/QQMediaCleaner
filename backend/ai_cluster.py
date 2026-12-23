@@ -1122,14 +1122,22 @@ class LocalAIClusterEngine:
         seed: int = 0,
         page: int = 1,
         page_size: int = 50,
+        companion: LocalAIClusterEngine | None = None,
+        rank_only: bool = False,
     ) -> dict[str, Any]:
         """Ins/Huaban-style personalized feed using CLIP Top-K favorite similarity minus dislike penalty."""
         excl = set(exclude_keys or set()) | set(dislike_keys)
         min_bytes = int(min_kb * 1024)
 
+        # Share only vector references for this ranking, never merge the on-disk indexes.
+        extra = {}
+        if companion is not None:
+            with companion.lock:
+                extra = companion._embeddings.copy()
         with self.lock:
-            fav_vecs = [self._embeddings[k] for k in fav_keys if k in self._embeddings]
-            dis_vecs = [self._embeddings[k] for k in dislike_keys if k in self._embeddings]
+            vectors = extra | self._embeddings if extra else self._embeddings
+            fav_vecs = [vectors[k] for k in fav_keys if k in vectors]
+            dis_vecs = [vectors[k] for k in dislike_keys if k in vectors]
             cand_items: list[dict[str, Any]] = []
             cand_vecs: list[np.ndarray] = []
             seen_cand: set[str] = set()
@@ -1139,7 +1147,7 @@ class LocalAIClusterEngine:
                     continue
                 if min_bytes > 0 and it.get("total_size", it.get("size", 0)) < min_bytes:
                     continue
-                vec = self._embeddings.get(mk)
+                vec = vectors.get(mk)
                 if vec is None:
                     continue
                 seen_cand.add(mk)
@@ -1206,11 +1214,11 @@ class LocalAIClusterEngine:
 
         page_items = []
         for idx in page_idx:
-            it = dict(cand_items[int(idx)])
+            it = cand_items[int(idx)]
             sc = float(raw_score[int(idx)])
             match_pct = max(45.0, min(99.5, 55.0 + ((sc - min_val) / span) * 44.0))
-            it["rec_score"] = round(match_pct, 1)
-            page_items.append(it)
+            score = round(match_pct, 1)
+            page_items.append((it["id"], score) if rank_only else dict(it, rec_score=score))
 
         return {
             "seed_count": len(fav_vecs),

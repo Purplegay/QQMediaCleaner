@@ -1001,6 +1001,18 @@ body {
   display: block;
 }
 
+#recSource { max-width: 260px; }
+.pin-source {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: #2563eb;
+}
+.pin-source.wechat { background: #10805e; }
+.pin-media .pin-source { position: absolute; left: 8px; top: 8px; z-index: 1; }
 .pin-match-badge {
   position: absolute;
   top: 8px;
