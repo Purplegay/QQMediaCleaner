@@ -860,6 +860,7 @@ body {
   z-index: 40;
 }
 
+.action-bar-info,
 .action-bar-controls {
   display: flex;
   align-items: center;
@@ -871,6 +872,12 @@ body {
 }
 
 #actionFavFolderSelect { max-width: min(220px, 72vw); }
+
+@media (max-width: 1280px) {
+  .action-bar { padding-inline: 12px; column-gap: 12px; }
+  .action-bar-controls { gap: 8px; }
+  .action-bar-controls .btn { padding-inline: 10px; }
+}
 
 /* Form controls */
 .input,

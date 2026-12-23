@@ -2155,6 +2155,8 @@ function updateActionBar() {
 }
 
 function clearSelection() {
+  clearTimeout(state.hoverTimer);
+  closeHoverLightbox();
   state.selectedIds.clear();
   $("mediaGrid").querySelectorAll(".media-card").forEach(card => setCardChecked(card, false));
   updateActionBar();
@@ -3745,6 +3747,7 @@ function bindEvents() {
     showToast(`已选中当前筛选的全部 ${state.allFilteredIds.length} 项`);
   });
   $("btnClearSelect").addEventListener("click", clearSelection);
+  $("btnCancelSelection").addEventListener("click", clearSelection);
   $("btnAiClearSelect").addEventListener("click", clearSelection);
 
   // Pagination
@@ -4353,6 +4356,7 @@ function bindEvents() {
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (e.repeat || e.isComposing || e.defaultPrevented) return;
       if (gridSelection.active()) {
         gridSelection.cancel();
         return;
@@ -4360,6 +4364,11 @@ function bindEvents() {
       if (!$("previewModal").classList.contains("hidden")) {
         $("previewStage").innerHTML = "";
         $("previewModal").classList.add("hidden");
+        return;
+      }
+      if (!document.querySelector(".modal-backdrop:not(.hidden), dialog[open]")) {
+        if (e.target.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable=true]")) return;
+        if (state.selectedIds.size) clearSelection();
         return;
       }
       ["settingsModal", "configModal", "dedupModal", "batchMatchModal", "assignModal", "junkModal", "trashModal", "favClusterModal"].forEach(

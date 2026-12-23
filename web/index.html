@@ -328,7 +328,8 @@
   <!-- 底部浮动清理操作栏 -->
   <div class="action-bar hidden" id="actionBar">
     <div class="action-bar-info">
-      已选 <strong id="selectedCount">0</strong> 项 · 预计释放 <strong id="selectedBytes">0 B</strong>
+      <span>已选 <strong id="selectedCount">0</strong> 项 · 预计释放 <strong id="selectedBytes">0 B</strong></span>
+      <button type="button" class="btn btn-sm btn-secondary" id="btnCancelSelection" title="取消所有勾选（Esc）">取消选择</button>
     </div>
     <div class="action-bar-controls">
       <label class="checkbox-inline" title="开启后移入回收站不再弹出确认框，彻底删除仍会确认">
