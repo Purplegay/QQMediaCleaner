@@ -733,12 +733,29 @@ class AppState:
         ]
 
     def set_favorites(
-        self, item_ids: list[str], favorite: bool = True, folder: str = "默认收藏"
+        self,
+        item_ids: list[str],
+        favorite: bool = True,
+        folder: str = "默认收藏",
+        auto_classify: bool = False,
     ) -> dict[str, Any]:
         clean_folder = (folder or "").strip() or "默认收藏"
+        ai_map: dict[str, str] = {}
+        if favorite and auto_classify:
+            with self.lock:
+                keys_to_cls = [
+                    self.item_by_id[iid]["media_key"]
+                    for iid in item_ids
+                    if iid in self.item_by_id and self.item_by_id[iid].get("media_key")
+                ]
+            if keys_to_cls:
+                try:
+                    ai_map = self.ai_engine.classify_favorite_keys(keys_to_cls, min_confidence=0.55)
+                except Exception:
+                    ai_map = {}
+
+        assigned_counts: dict[str, int] = {}
         with self.lock:
-            if favorite and clean_folder not in self.fav_folders:
-                self.fav_folders.append(clean_folder)
             changed = 0
             for iid in item_ids:
                 it = self.item_by_id.get(iid)
@@ -746,21 +763,36 @@ class AppState:
                     continue
                 mk = it["media_key"]
                 if favorite:
-                    if self.favorites.get(mk) != clean_folder:
-                        self.favorites[mk] = clean_folder
+                    dest_folder = ai_map.get(mk) or clean_folder
+                    if dest_folder not in self.fav_folders:
+                        self.fav_folders.append(dest_folder)
+                    assigned_counts[dest_folder] = assigned_counts.get(dest_folder, 0) + 1
+                    if self.favorites.get(mk) != dest_folder:
+                        self.favorites[mk] = dest_folder
                         changed += 1
                 else:
                     if mk in self.favorites:
                         self.favorites.pop(mk, None)
                         changed += 1
+            if favorite and not assigned_counts and clean_folder not in self.fav_folders:
+                self.fav_folders.append(clean_folder)
             self._persist_favorites_locked()
             fav_count = len(self.favorites)
             folder_stats = self._compute_fav_folder_stats_locked()
+
+        primary_folder = clean_folder
+        if len(assigned_counts) == 1:
+            primary_folder = next(iter(assigned_counts.keys()))
+        elif assigned_counts:
+            primary_folder = max(assigned_counts.items(), key=lambda kv: kv[1])[0]
+
         return {
             "changed": changed,
             "favorite_count": fav_count,
             "favorite": favorite,
-            "folder": clean_folder,
+            "folder": primary_folder,
+            "assigned_folders": assigned_counts,
+            "auto_classified": bool(ai_map),
             "fav_folders": folder_stats,
         }
 
@@ -1596,10 +1628,16 @@ def make_handler(state: AppState):
                 item_ids = body.get("item_ids") or []
                 favorite = bool(body.get("favorite", True))
                 folder = str(body.get("folder") or "默认收藏")
+                auto_classify = bool(body.get("auto_classify", False))
                 if not isinstance(item_ids, list) or not item_ids:
                     self._send_json({"error": "未选择要收藏的文件"}, status=400)
                     return
-                res = state.set_favorites([str(x) for x in item_ids], favorite=favorite, folder=folder)
+                res = state.set_favorites(
+                    [str(x) for x in item_ids],
+                    favorite=favorite,
+                    folder=folder,
+                    auto_classify=auto_classify,
+                )
                 self._send_json(res)
                 return
 

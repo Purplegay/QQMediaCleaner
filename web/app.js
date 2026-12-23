@@ -45,6 +45,7 @@ const state = {
   hideVideoThumbs: false,
   autoIncrementalAi: true,
   infiniteScroll: true,
+  autoClassifyOnFav: true,
   isLoadingMore: false,
   hasMorePages: false,
   hoverPreviewSec: 1.2,
@@ -252,6 +253,9 @@ function applySavedPrefsToForm(prefs) {
     state.sort = prefs.filter_sort;
     $("filterSort").value = state.sort;
   }
+  if (typeof prefs.auto_classify_on_fav === "boolean") {
+    state.autoClassifyOnFav = prefs.auto_classify_on_fav;
+  }
   syncSettingsUI();
 }
 
@@ -266,6 +270,7 @@ function syncSettingsUI() {
   $("setHideVideoThumbs").checked = state.hideVideoThumbs;
   $("setAutoIncrementalAi").checked = state.autoIncrementalAi;
   $("setInfiniteScroll").checked = state.infiniteScroll;
+  if ($("setAutoClassifyOnFav")) $("setAutoClassifyOnFav").checked = state.autoClassifyOnFav;
   $("setHoverPreviewSec").value = String(state.hoverPreviewSec);
   $("setTrashExpireDays").value = String(state.trashExpireDays);
   $("filterHideVideoThumbs").checked = state.hideVideoThumbs;
@@ -1825,12 +1830,17 @@ function openPreview(item, listContext = null) {
     }
   };
   $("btnPreviewFav").onclick = async () => {
-    const folder = $("previewFavFolder").value || state.targetFavFolder || "默认收藏";
+    const selectedFolder = $("previewFavFolder").value || state.targetFavFolder || "默认收藏";
     const nextFav = !item.is_favorite;
-    await toggleFavorite([item.id], nextFav, folder);
+    const passFolder = nextFav && state.autoClassifyOnFav && selectedFolder === "默认收藏" ? null : selectedFolder;
+    const res = await toggleFavorite([item.id], nextFav, passFolder);
+    const actualFolder = (res && res.folder) || selectedFolder;
     item.is_favorite = nextFav;
-    item.fav_folder = nextFav ? folder : "";
-    $("btnPreviewFav").textContent = nextFav ? `★ 已收藏于「${folder}」（取消）` : "☆ 加入该收藏夹（防误删）";
+    item.fav_folder = nextFav ? actualFolder : "";
+    if (nextFav && $("previewFavFolder") && [...$("previewFavFolder").options].some((o) => o.value === actualFolder)) {
+      $("previewFavFolder").value = actualFolder;
+    }
+    $("btnPreviewFav").textContent = nextFav ? `★ 已收藏于「${actualFolder}」（取消）` : "☆ 加入该收藏夹（防误删）";
     $("btnPreviewFav").className = `btn ${nextFav ? "btn-warning" : "btn-secondary"}`;
   };
   $("btnPreviewReveal").onclick = async () => {
@@ -1862,20 +1872,32 @@ function navigatePreview(delta) {
 }
 
 async function toggleFavorite(itemIds, favorite, folder = null) {
-  if (!itemIds.length) return;
+  if (!itemIds.length) return null;
+  const isManualFolder = Boolean(folder);
   const targetFolder = folder || state.targetFavFolder || "默认收藏";
+  const shouldAutoClassify = Boolean(favorite && state.autoClassifyOnFav && !isManualFolder);
   try {
     const res = await apiPost("/api/favorite", {
       item_ids: itemIds,
       favorite,
       folder: targetFolder,
+      auto_classify: shouldAutoClassify,
     });
     updateFavoriteBadge(res.favorite_count, res.fav_folders);
-    showToast(
-      favorite
-        ? `★ 已收藏 ${itemIds.length} 项到「${res.folder}」（防误删保护）`
-        : `已取消收藏 ${itemIds.length} 项`
-    );
+    if (favorite) {
+      const assigned = res.assigned_folders || {};
+      const entries = Object.entries(assigned);
+      if (res.auto_classified && entries.length > 1) {
+        const detail = entries.map(([k, v]) => `${k} ${v}`).join("、");
+        showToast(`★ 已自动分类收藏 ${itemIds.length} 项（${detail}）`);
+      } else if (res.auto_classified) {
+        showToast(`★ 已自动归类收藏到「${res.folder}」（防误删保护）`);
+      } else {
+        showToast(`★ 已收藏 ${itemIds.length} 项到「${res.folder}」（防误删保护）`);
+      }
+    } else {
+      showToast(`已取消收藏 ${itemIds.length} 项`);
+    }
     if (state.sidebarMode === "session") {
       await loadSessions();
     } else if (state.sidebarMode === "discover") {
@@ -1885,8 +1907,10 @@ async function toggleFavorite(itemIds, favorite, folder = null) {
     } else {
       await loadItems();
     }
+    return res;
   } catch (err) {
     showToast(`收藏操作失败：${err.message}`);
+    return null;
   }
 }
 
@@ -3369,6 +3393,7 @@ function bindEvents() {
     state.hideVideoThumbs = $("setHideVideoThumbs").checked;
     state.autoIncrementalAi = $("setAutoIncrementalAi").checked;
     state.infiniteScroll = $("setInfiniteScroll").checked;
+    if ($("setAutoClassifyOnFav")) state.autoClassifyOnFav = $("setAutoClassifyOnFav").checked;
     state.hoverPreviewSec = Number($("setHoverPreviewSec").value) || 0;
     state.trashExpireDays = Number($("setTrashExpireDays").value) || 0;
     savePrefs({
@@ -3381,6 +3406,7 @@ function bindEvents() {
       hide_video_thumbs: state.hideVideoThumbs,
       auto_incremental_ai: state.autoIncrementalAi,
       infinite_scroll: state.infiniteScroll,
+      auto_classify_on_fav: state.autoClassifyOnFav,
       hover_preview_sec: state.hoverPreviewSec,
       trash_expire_days: state.trashExpireDays,
     });
