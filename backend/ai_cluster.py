@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,15 @@ from PIL import Image
 CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32).reshape(1, 3, 1, 1)
 CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32).reshape(1, 3, 1, 1)
 
+COMMON_NEG_NO_TEXT = [
+    "a computer screenshot of chat messages or text",
+    "a funny internet meme sticker with text or panda face",
+    "a document, receipt, QR code, or chart",
+    "a video game screenshot or software UI",
+]
+
 PRESETS: dict[str, dict[str, Any]] = {
+    # ==================== 1. 美女 / 人像写真 (12 子分支) ====================
     "beauty": {
         "label": "美女 / 人像写真",
         "positive": [
@@ -24,14 +33,11 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a real cosplay photo of a pretty young woman",
         ],
         "negative": [
-            "a computer screenshot of chat messages or text",
-            "a funny internet meme sticker with text or panda face",
+            *COMMON_NEG_NO_TEXT,
             "a photo of a man, boy, or male portrait",
             "a photo of food or meal on a table",
             "a photo of a cat or dog pet",
             "a landscape scenery or building without people",
-            "a document, receipt, QR code, or chart",
-            "a video game screenshot or software UI",
             "an anime cartoon illustration or 2D drawing",
             "a low resolution emoticon sticker",
         ],
@@ -43,58 +49,52 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a close-up smartphone selfie photo of a cute young Asian woman smiling",
             "a casual indoor selfie of a pretty girl looking at camera",
         ],
-        "negative": [
-            "a full body street fashion shot from far away",
-            "an anime illustration or cartoon",
-            "a computer screenshot of text or chat",
-            "a photo of a man or male selfie",
-            "a cosplay costume at convention",
-            "a photo of food, pet, or landscape",
+        "negative": [*COMMON_NEG_NO_TEXT, "a full body street shot from far away", "an anime illustration", "a photo of a man", "a cosplay costume", "a photo of food or pet"],
+    },
+    "beauty_closeup": {
+        "parent": "beauty",
+        "label": "怼脸特写 / 妆容",
+        "positive": [
+            "extreme closeup beauty face portrait of a pretty young woman showing makeup eyes and lips",
+            "macro beauty skincare or makeup portrait of a female face",
         ],
+        "negative": [*COMMON_NEG_NO_TEXT, "a full body standing photo", "an anime drawing", "a photo of a man", "a landscape photo"],
     },
     "beauty_fashion": {
         "parent": "beauty",
-        "label": "街拍 / 穿搭",
+        "label": "街拍 / 时尚穿搭",
         "positive": [
-            "a full body street fashion photo of a stylish young woman wearing dress or outfit",
-            "outdoor lifestyle fashion photography of a pretty woman standing",
+            "a full body street fashion photo of a stylish young woman wearing trendy outfit",
+            "outdoor urban street style photography of a pretty woman standing",
         ],
-        "negative": [
-            "a close-up face selfie",
-            "a computer screenshot of text",
-            "an anime drawing",
-            "a photo of a man",
-            "a photo of food or pet",
+        "negative": [*COMMON_NEG_NO_TEXT, "a close-up face selfie", "an anime drawing", "a photo of a man", "a photo of food or pet"],
+    },
+    "beauty_dress": {
+        "parent": "beauty",
+        "label": "连衣裙 / 晚礼服",
+        "positive": [
+            "a pretty woman wearing an elegant evening gown, wedding dress, or long floral dress",
+            "graceful portrait photo of a young woman in white or black dress",
         ],
+        "negative": [*COMMON_NEG_NO_TEXT, "sportswear or gym clothes", "an anime drawing", "a photo of a man", "a photo of food"],
     },
     "beauty_cosplay": {
         "parent": "beauty",
         "label": "Cosplay / 漫展",
         "positive": [
-            "a real life cosplay photo of a young woman wearing anime costume or wig",
+            "a real life cosplay photo of a young woman wearing colorful anime costume and wig",
             "cosplayer girl portrait photo at anime convention",
         ],
-        "negative": [
-            "a 2D anime illustration drawing",
-            "a computer screenshot of text or UI",
-            "a photo of food, pet, or landscape",
-            "a photo of a man",
-            "a casual everyday T-shirt photo",
-        ],
+        "negative": [*COMMON_NEG_NO_TEXT, "a 2D anime illustration drawing", "a casual everyday T-shirt photo", "a photo of food or pet", "a photo of a man"],
     },
     "beauty_hanfu": {
         "parent": "beauty",
         "label": "古风 / 汉服 / 旗袍",
         "positive": [
             "a pretty Asian woman wearing traditional Chinese hanfu dress or qipao cheongsam",
-            "ancient Chinese style portrait photography of a young woman",
+            "ancient Chinese style portrait photography of a young woman with hairpin",
         ],
-        "negative": [
-            "a 2D anime illustration",
-            "modern streetwear or T-shirt",
-            "a computer screenshot of text",
-            "a photo of food, pet, or man",
-        ],
+        "negative": [*COMMON_NEG_NO_TEXT, "a 2D anime illustration", "modern streetwear or jeans", "a photo of food, pet, or man"],
     },
     "beauty_jk": {
         "parent": "beauty",
@@ -103,42 +103,55 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a young Asian girl wearing Japanese JK school uniform sailor suit pleated skirt",
             "campus style portrait photo of a pretty female student in school uniform",
         ],
-        "negative": [
-            "a 2D anime illustration drawing",
-            "a computer screenshot of text",
-            "a photo of food, pet, or man",
-            "traditional ancient hanfu dress",
+        "negative": [*COMMON_NEG_NO_TEXT, "a 2D anime illustration drawing", "traditional ancient hanfu dress", "a photo of food, pet, or man"],
+    },
+    "beauty_maid": {
+        "parent": "beauty",
+        "label": "洛丽塔 / 女仆装",
+        "positive": [
+            "a cute young girl wearing frilly Lolita fashion dress, lace bonnet, or maid outfit",
+            "sweet gothic lolita portrait photography of a young Asian woman",
         ],
+        "negative": [*COMMON_NEG_NO_TEXT, "a 2D anime illustration drawing", "sportswear or casual jeans", "a photo of a man"],
+    },
+    "beauty_sport": {
+        "parent": "beauty",
+        "label": "运动 / 瑜伽 / 健身",
+        "positive": [
+            "a fit young woman in sportswear, yoga leggings, or gym workout outfit",
+            "athletic female fitness or tennis running portrait photo",
+        ],
+        "negative": [*COMMON_NEG_NO_TEXT, "evening gown or hanfu dress", "an anime illustration", "a photo of a man", "a photo of food"],
     },
     "beauty_swim": {
         "parent": "beauty",
         "label": "泳装 / 海边度假",
         "positive": [
-            "a young woman in swimsuit or summer beach dress at the seaside or swimming pool",
+            "a young woman in swimsuit bikini or summer beach dress at seaside or swimming pool",
             "summer vacation beach portrait photo of a pretty woman",
         ],
-        "negative": [
-            "winter coat or heavy clothes",
-            "a computer screenshot of text",
-            "an anime drawing",
-            "a photo of food, pet, or man",
+        "negative": [*COMMON_NEG_NO_TEXT, "winter coat or heavy clothes", "an anime drawing", "a photo of food, pet, or man"],
+    },
+    "beauty_night": {
+        "parent": "beauty",
+        "label": "夜景 / 氛围感人像",
+        "positive": [
+            "nighttime portrait photography of a pretty woman with neon city lights bokeh",
+            "moody warm cafe or evening street flash portrait of a young woman",
         ],
+        "negative": [*COMMON_NEG_NO_TEXT, "bright daytime white studio", "an anime drawing", "a photo of a man", "a landscape without people"],
     },
     "beauty_portrait": {
         "parent": "beauty",
-        "label": "高清棚拍特写",
+        "label": "高清棚拍 / 杂志风",
         "positive": [
-            "professional studio portrait photography of a beautiful woman with bokeh background",
-            "high resolution beauty editorial closeup portrait of a female model",
+            "professional studio editorial portrait photography of a beautiful female model",
+            "high resolution fashion magazine portrait of a young woman with clean lighting",
         ],
-        "negative": [
-            "a computer screenshot of text",
-            "an anime illustration",
-            "a funny internet meme",
-            "a photo of a man",
-            "a photo of food, pet, or video game",
-        ],
+        "negative": [*COMMON_NEG_NO_TEXT, "an anime illustration", "a photo of a man", "a photo of food or pet"],
     },
+
+    # ==================== 2. 二次元 / 动漫插画 (9 子分支) ====================
     "anime": {
         "label": "二次元 / 动漫插画",
         "positive": [
@@ -146,12 +159,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "japanese manga or anime character artwork",
             "digital anime fanart illustration",
         ],
-        "negative": [
-            "a real life photograph of a person",
-            "a computer screenshot of text or chat UI",
-            "a photo of food or scenery",
-            "a document or chart",
-        ],
+        "negative": ["a real life photograph of a person", "a computer screenshot of text or chat UI", "a photo of food or scenery", "a document or chart"],
     },
     "anime_girl": {
         "parent": "anime",
@@ -160,12 +168,16 @@ PRESETS: dict[str, dict[str, Any]] = {
             "high detail digital anime illustration wallpaper of a beautiful anime girl",
             "gacha game character splash art illustration",
         ],
-        "negative": [
-            "a real life photograph",
-            "a black and white manga comic page with speech bubbles",
-            "a simple chibi sticker or meme",
-            "a computer text screenshot",
+        "negative": ["a real life photograph", "a black and white manga comic page", "a simple chibi sticker", "a computer text screenshot"],
+    },
+    "anime_couple": {
+        "parent": "anime",
+        "label": "双人 / CP 互动",
+        "positive": [
+            "an anime illustration of two anime characters together, couple or two anime girls",
+            "romantic or friendly duo anime fanart drawing",
         ],
+        "negative": ["a real life photograph", "a solo single character portrait", "a computer text screenshot", "a landscape without characters"],
     },
     "anime_chibi": {
         "parent": "anime",
@@ -174,38 +186,43 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a cute chibi anime sticker drawing with big head",
             "a kawaii cartoon avatar icon illustration",
         ],
-        "negative": [
-            "a real life photograph",
-            "a realistic landscape photo",
-            "a computer text document screenshot",
-            "a detailed full body anime wallpaper",
-        ],
+        "negative": ["a real life photograph", "a realistic landscape photo", "a computer text document screenshot", "a detailed full body anime wallpaper"],
     },
     "anime_manga": {
         "parent": "anime",
-        "label": "漫画分镜 / 条漫",
+        "label": "黑白漫画 / 分镜",
         "positive": [
-            "a black and white japanese manga comic page with panels and speech bubbles",
-            "a vertical comic strip webtoon panel with dialogue",
+            "a black and white japanese manga comic page with ink panels and speech bubbles",
+            "monochrome manga lineart comic panel",
         ],
-        "negative": [
-            "a real life photograph of a person",
-            "a colorful single anime wallpaper without panels",
-            "a photo of food or scenery",
+        "negative": ["a real life photograph", "a colorful full-color anime wallpaper", "a photo of food or scenery"],
+    },
+    "anime_color_comic": {
+        "parent": "anime",
+        "label": "彩色条漫 / 四格",
+        "positive": [
+            "a colorful webtoon comic strip or four-panel yonkoma manga with dialogue bubbles",
+            "full color comic panels illustration telling a story",
         ],
+        "negative": ["a real life photograph", "a monochrome black and white manga", "a single wallpaper without panels"],
     },
     "anime_mecha": {
         "parent": "anime",
-        "label": "机甲 / 科幻概念",
+        "label": "机甲 / 机娘 / 科幻",
         "positive": [
-            "an anime mecha robot gundam or sci-fi armored suit illustration",
+            "an anime mecha robot gundam or sci-fi armored mecha girl illustration",
             "futuristic cyberpunk sci-fi digital concept art",
         ],
-        "negative": [
-            "a real life portrait photograph",
-            "a photo of food or pet",
-            "a chat text screenshot",
+        "negative": ["a real life portrait photograph", "a photo of food or pet", "a chat text screenshot"],
+    },
+    "anime_fantasy": {
+        "parent": "anime",
+        "label": "奇幻 / 魔法 / 武器",
+        "positive": [
+            "fantasy anime illustration with sword, magic spells, wings, or medieval armor",
+            "epic RPG fantasy character art with glowing effects",
         ],
+        "negative": ["a real life photograph", "modern school uniform", "a chat text screenshot", "a photo of food"],
     },
     "anime_scene": {
         "parent": "anime",
@@ -214,12 +231,19 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a Makoto Shinkai style anime sky clouds sunset landscape background art",
             "scenic 2D anime environment illustration wallpaper without close-up face",
         ],
-        "negative": [
-            "a real life photograph",
-            "a close-up anime character portrait",
-            "a computer text screenshot",
-        ],
+        "negative": ["a real life photograph", "a close-up anime character portrait", "a computer text screenshot"],
     },
+    "anime_3d": {
+        "parent": "anime",
+        "label": "3D CG / 渲染建模",
+        "positive": [
+            "a 3D CG rendered stylized character model, Blender or Unreal Engine 3D art",
+            "glossy 3D anime figurine or MMD 3D rendered scene",
+        ],
+        "negative": ["a flat 2D hand-drawn manga sketch", "a chat text screenshot", "a real life documentary photo"],
+    },
+
+    # ==================== 3. 游戏截图 / 战绩界面 (7 子分支) ====================
     "game": {
         "label": "游戏截图 / 战绩界面",
         "positive": [
@@ -227,264 +251,191 @@ PRESETS: dict[str, dict[str, Any]] = {
             "PC or mobile game gameplay screenshot or scoreboard",
             "3D video game character scene screenshot",
         ],
-        "negative": [
-            "a real life portrait photograph of a person",
-            "a photo of food or restaurant dish",
-            "a chat app text message screenshot",
-            "a real nature landscape photo",
-            "a photo of a cat or dog",
-        ],
+        "negative": ["a real life portrait photograph of a person", "a photo of food", "a chat app text message screenshot", "a real nature landscape photo", "a photo of a cat or dog"],
     },
     "game_scoreboard": {
         "parent": "game",
-        "label": "战绩结算 / 抽卡",
-        "positive": [
-            "a video game match result scoreboard, victory screen, or ranking table",
-            "a mobile gacha game pull result screen showing items or cards",
-        ],
-        "negative": [
-            "a real life photograph",
-            "a chat conversation screenshot",
-            "an open world scenery screenshot without tables",
-        ],
+        "label": "战绩结算 / 排行榜",
+        "positive": ["a video game match result scoreboard, MVP victory screen, or KDA stats table"],
+        "negative": ["a real life photograph", "a chat conversation screenshot", "an open world scenery screenshot without tables"],
+    },
+    "game_gacha": {
+        "parent": "game",
+        "label": "抽卡 / 十连出货",
+        "positive": ["a mobile gacha game 10-pull wish result screen showing SSR rare characters or golden glow"],
+        "negative": ["a real life photograph", "a chat conversation screenshot", "a code editor screenshot"],
+    },
+    "game_inventory": {
+        "parent": "game",
+        "label": "背包 / 装备属性",
+        "positive": ["an RPG video game inventory grid, equipment stats panel, skill tree, or item tooltip UI"],
+        "negative": ["a real life photograph", "a chat conversation screenshot", "a natural landscape photo"],
     },
     "game_scene": {
         "parent": "game",
-        "label": "实机画面 / 场景",
-        "positive": [
-            "a 3D video game in-game gameplay action scene screenshot",
-            "a PC video game world environment screenshot",
-        ],
-        "negative": [
-            "a real life portrait photo",
-            "a text chat screenshot",
-            "a document or spreadsheet",
-        ],
+        "label": "3D 实机 / 战斗画面",
+        "positive": ["a 3D video game in-game gameplay action battle scene screenshot", "a PC open world video game environment screenshot"],
+        "negative": ["a real life portrait photo", "a text chat screenshot", "a spreadsheet table"],
     },
     "game_fps": {
         "parent": "game",
         "label": "射击 / FPS / 吃鸡",
-        "positive": [
-            "a first person shooter FPS video game screenshot with gun weapon crosshair HUD",
-            "battle royale tactical shooter game screenshot",
-        ],
-        "negative": [
-            "a real life portrait photo",
-            "a chat text screenshot",
-            "an anime character drawing",
-            "a photo of food or pet",
-        ],
+        "positive": ["a first person shooter FPS video game screenshot with gun weapon crosshair HUD", "battle royale tactical shooter game screenshot"],
+        "negative": ["a real life portrait photo", "a chat text screenshot", "an anime character drawing", "a photo of food or pet"],
     },
     "game_moba": {
         "parent": "game",
-        "label": "MOBA / 策略 / 卡牌",
-        "positive": [
-            "a MOBA or RTS strategy video game top-down map battle screenshot with minimap",
-            "a digital card game or chess strategy game board screenshot",
-        ],
-        "negative": [
-            "a real life portrait photo",
-            "a chat text screenshot",
-            "a photo of food or scenery",
-        ],
+        "label": "MOBA / 策略 / RTS",
+        "positive": ["a MOBA or RTS strategy video game top-down map battle screenshot with minimap", "a digital card game or auto-chess board screenshot"],
+        "negative": ["a real life portrait photo", "a chat text screenshot", "a photo of food or scenery"],
     },
+    "game_pixel": {
+        "parent": "game",
+        "label": "像素 / 复古 / 独立",
+        "positive": ["a retro 2D pixel art indie video game screenshot", "16-bit pixel sprite game screen"],
+        "negative": ["a real life photograph", "a realistic 3D game", "a chat text screenshot"],
+    },
+
+    # ==================== 4. 梗图 / 沙雕表情包 (6 子分支) ====================
     "meme": {
         "label": "梗图 / 沙雕表情包",
-        "positive": [
-            "a funny internet meme image with big caption text",
-            "a cartoon reaction sticker or funny emoticon",
-            "a humorous reaction meme picture",
-        ],
-        "negative": [
-            "a clean real life portrait photography of a woman",
-            "a natural landscape scenery photograph",
-            "a photo of delicious food",
-            "a software code editor or document screenshot",
-        ],
+        "positive": ["a funny internet meme image with big caption text", "a cartoon reaction sticker or funny emoticon", "a humorous reaction meme picture"],
+        "negative": ["a clean real life portrait photography of a woman", "a natural landscape scenery photograph", "a photo of delicious food", "a software code editor screenshot"],
     },
     "meme_panda": {
         "parent": "meme",
-        "label": "熊猫头 / 简笔梗图",
-        "positive": [
-            "a black and white Chinese panda head reaction meme sticker with funny face",
-            "a simple white background stick figure cartoon meme",
-        ],
-        "negative": [
-            "a colorful real life photograph",
-            "a detailed anime illustration",
-            "a software UI screenshot",
-        ],
+        "label": "熊猫头 / 蘑菇头",
+        "positive": ["a black and white Chinese panda head reaction meme sticker with funny face", "a simple white background mushroom head emoticon"],
+        "negative": ["a colorful real life photograph", "a detailed anime illustration", "a software UI screenshot"],
     },
     "meme_caption": {
         "parent": "meme",
         "label": "带字吐槽反应图",
-        "positive": [
-            "a funny reaction photo or animal picture with humorous caption text",
-            "a sarcastic internet meme image with subtitle text",
-        ],
-        "negative": [
-            "a clean portrait photograph without text",
-            "a natural landscape photo",
-            "a code editor screenshot",
-        ],
+        "positive": ["a funny reaction image with big humorous Chinese or English caption text", "a sarcastic internet meme image with subtitle text"],
+        "negative": ["a clean portrait photograph without text", "a natural landscape photo", "a code editor screenshot"],
     },
     "meme_animal": {
         "parent": "meme",
-        "label": "沙雕动物梗图",
-        "positive": [
-            "a funny cat or doge shiba inu meme reaction image",
-            "humorous animal face meme sticker",
-        ],
-        "negative": [
-            "a clean human portrait photograph",
-            "a code editor screenshot",
-            "a landscape photo",
-        ],
+        "label": "沙雕猫狗动物梗",
+        "positive": ["a funny cat or doge shiba inu meme reaction image", "humorous animal face meme sticker"],
+        "negative": ["a clean human portrait photograph", "a code editor screenshot", "a landscape photo"],
     },
     "meme_celebrity": {
         "parent": "meme",
-        "label": "影视 / 表情截屏梗",
-        "positive": [
-            "a funny movie TV show subtitle screenshot reaction meme",
-            "a humorous celebrity expression screenshot with Chinese subtitle",
-        ],
-        "negative": [
-            "a clean fashion portrait photo without subtitles",
-            "a landscape photo",
-            "a code editor screenshot",
-        ],
+        "label": "影视 / 字幕截屏梗",
+        "positive": ["a funny movie or TV drama subtitle screenshot reaction meme", "a humorous actor expression screenshot with subtitles"],
+        "negative": ["a clean fashion portrait photo without subtitles", "a landscape photo", "a code editor screenshot"],
     },
+    "meme_cartoon": {
+        "parent": "meme",
+        "label": "简笔画 / 抽象涂鸦",
+        "positive": ["a simple hand-drawn MS paint doodle stick figure cartoon meme", "abstract minimalist funny line drawing sticker"],
+        "negative": ["a real life photograph", "a detailed anime wallpaper", "a software UI screenshot"],
+    },
+    "meme_blessing": {
+        "parent": "meme",
+        "label": "早安 / 节日祝福图",
+        "positive": ["a colorful Chinese good morning greeting card image with flowers, lotus, or festival blessing text"],
+        "negative": ["a dark code editor screenshot", "a video game screenshot", "a real life selfie portrait"],
+    },
+
+    # ==================== 5. 聊天截图 / 工作文档 (8 子分支) ====================
     "screenshot": {
-        "label": "聊天截图 / 文字文档",
-        "positive": [
-            "a computer or phone screenshot of text, chat window, or software UI",
-            "a photo of a document, code editor, table, or QR code",
-        ],
-        "negative": [
-            "a real life portrait photo of a person",
-            "a landscape nature photo",
-            "a photo of food",
-            "an anime character artwork",
-        ],
+        "label": "聊天截图 / 工作文档",
+        "positive": ["a computer or phone screenshot of text, chat window, or software UI", "a photo of a document, code editor, table, or QR code"],
+        "negative": ["a real life portrait photo of a person", "a landscape nature photo", "a photo of food", "an anime character artwork"],
     },
     "screen_chat": {
         "parent": "screenshot",
-        "label": "聊天记录截屏",
-        "positive": [
-            "a phone or desktop screenshot of WeChat or QQ chat message bubbles",
-            "an instant messaging conversation screenshot with avatars and text bubbles",
-        ],
-        "negative": [
-            "a real life photo of a person or scenery",
-            "a code editor or spreadsheet",
-            "a video game screenshot",
-        ],
+        "label": "微信 / QQ 聊天截屏",
+        "positive": ["a phone or desktop screenshot of WeChat or QQ chat message bubbles", "an instant messaging conversation screenshot with avatars and text bubbles"],
+        "negative": ["a real life photo of a person or scenery", "a code editor or spreadsheet", "a video game screenshot"],
     },
     "screen_code": {
         "parent": "screenshot",
-        "label": "代码 / 工作界面",
-        "positive": [
-            "a computer screenshot of source code editor, terminal, IDE, or data table",
-            "a screenshot of a document, slide presentation, or webpage article",
-        ],
-        "negative": [
-            "a real life portrait photo",
-            "a chat bubble conversation screenshot",
-            "an anime illustration or meme",
-        ],
+        "label": "代码 / 终端 / IDE",
+        "positive": ["a computer screenshot of programming source code editor, terminal console, or IDE", "syntax highlighted code on dark or light screen"],
+        "negative": ["a real life portrait photo", "a chat bubble conversation screenshot", "an anime illustration or meme"],
+    },
+    "screen_chart": {
+        "parent": "screenshot",
+        "label": "表格 / 图表 / PPT",
+        "positive": ["a screenshot of Excel spreadsheet table, data chart graph, stock candlestick chart, or PowerPoint slide"],
+        "negative": ["a real life portrait photo", "a chat bubble screenshot", "a video game screenshot"],
     },
     "screen_qr": {
         "parent": "screenshot",
         "label": "二维码 / 收款码",
-        "positive": [
-            "a QR code image, payment scan code, or group invite QR code",
-        ],
-        "negative": [
-            "a real life portrait photograph",
-            "a landscape photo",
-            "an anime illustration",
-            "a long text chat screenshot",
-        ],
+        "positive": ["a QR code image, payment scan code, or group invite QR code"],
+        "negative": ["a real life portrait photograph", "a landscape photo", "an anime illustration", "a long text chat screenshot"],
     },
     "screen_order": {
         "parent": "screenshot",
-        "label": "订单 / 快递 / 发票",
-        "positive": [
-            "a screenshot of an online shopping order, express delivery tracking, or payment bill",
-            "an electronic receipt, bank transfer record, or invoice document",
-        ],
-        "negative": [
-            "a real life portrait photograph",
-            "a landscape photo",
-            "an anime illustration",
-            "a video game screenshot",
-        ],
+        "label": "订单 / 快递 / 账单",
+        "positive": ["a screenshot of an online shopping order, express delivery tracking, or payment bill", "an electronic receipt, bank transfer record, or invoice document"],
+        "negative": ["a real life portrait photograph", "a landscape photo", "an anime illustration", "a video game screenshot"],
     },
     "screen_article": {
         "parent": "screenshot",
-        "label": "帖子 / 长文 / 社媒",
-        "positive": [
-            "a mobile screenshot of a social media post, forum thread, or news article with text",
-            "a webpage screenshot showing comments or blog post",
-        ],
-        "negative": [
-            "a real life portrait photograph",
-            "a landscape photo",
-            "a video game screenshot",
-        ],
+        "label": "帖子 / 微博 / 长文",
+        "positive": ["a mobile screenshot of a social media post, forum thread, comment section, or news article"],
+        "negative": ["a real life portrait photograph", "a landscape photo", "a video game screenshot", "a code editor"],
     },
+    "screen_music": {
+        "parent": "screenshot",
+        "label": "音乐播放 / 歌单",
+        "positive": ["a phone screenshot of a music player app showing album cover, lyrics, or playlist"],
+        "negative": ["a real life portrait photograph", "a code editor screenshot", "a spreadsheet table"],
+    },
+    "screen_map": {
+        "parent": "screenshot",
+        "label": "地图 / 导航 / 定位",
+        "positive": ["a screenshot of a digital navigation map, GPS route, street map, or location pin"],
+        "negative": ["a real life portrait photograph", "a chat bubble screenshot", "an anime illustration"],
+    },
+
+    # ==================== 6. 生活合照 / 真人人像 (5 子分支) ====================
     "life_people": {
         "label": "生活合照 / 真人人像",
-        "positive": [
-            "a real life group photo of friends or family",
-            "a casual everyday photograph of people outdoors or indoors",
-        ],
-        "negative": [
-            "a computer screenshot of text or UI",
-            "an anime cartoon illustration",
-            "a funny internet meme with text",
-            "a video game screenshot",
-            "a photo of food without people",
-        ],
+        "positive": ["a real life group photo of friends or family", "a casual everyday photograph of people outdoors or indoors"],
+        "negative": [*COMMON_NEG_NO_TEXT, "an anime cartoon illustration", "a photo of food without people"],
     },
     "life_group": {
         "parent": "life_people",
         "label": "聚会 / 多人合照",
-        "positive": [
-            "a group photo of several friends, colleagues, or family members posing together",
-            "dinner party or gathering group photograph of multiple people",
-        ],
-        "negative": [
-            "a solo selfie of one person",
-            "a computer screenshot of text",
-            "an anime drawing",
-        ],
+        "positive": ["a group photo of several friends, colleagues, or family members posing together", "dinner party or gathering group photograph of multiple people"],
+        "negative": [*COMMON_NEG_NO_TEXT, "a solo close-up selfie of one person", "an anime drawing"],
     },
     "life_outdoor": {
         "parent": "life_people",
         "label": "旅行 / 户外生活照",
-        "positive": [
-            "an outdoor travel snapshot of a person visiting scenic spot, street, or park",
-            "casual daytime lifestyle photo outdoors",
-        ],
-        "negative": [
-            "a computer screenshot of text",
-            "an anime illustration",
-            "a studio indoor photo",
-        ],
+        "positive": ["an outdoor travel snapshot of a person visiting scenic spot, street, or park", "casual daytime lifestyle photo outdoors"],
+        "negative": [*COMMON_NEG_NO_TEXT, "an anime illustration", "a studio indoor photo"],
     },
+    "life_male": {
+        "parent": "life_people",
+        "label": "男性人像 / 自拍",
+        "positive": ["a real life photo or selfie of a man or young guy", "male portrait photography"],
+        "negative": [*COMMON_NEG_NO_TEXT, "a photo of a woman or girl", "an anime illustration"],
+    },
+    "life_kid": {
+        "parent": "life_people",
+        "label": "萌娃 / 儿童照片",
+        "positive": ["a cute real life photograph of a baby, toddler, or young child smiling"],
+        "negative": [*COMMON_NEG_NO_TEXT, "an adult fashion model", "an anime illustration"],
+    },
+    "life_id": {
+        "parent": "life_people",
+        "label": "证件 / 证照 / 卡片",
+        "positive": ["a photo of an ID card, passport, driver license, certificate, or blue/red background ID headshot"],
+        "negative": ["a casual outdoor travel photo", "an anime illustration", "a photo of food"],
+    },
+
+    # ==================== 7. 萌宠 / 动物 (5 子分支) ====================
     "pet": {
-        "label": "萌宠 / 猫猫狗狗",
-        "positive": [
-            "a cute photo of a cat or kitten",
-            "a cute photo of a dog or puppy",
-        ],
-        "negative": [
-            "a photo of a person",
-            "a computer screenshot of text",
-            "a photo of food",
-            "a landscape without animals",
-        ],
+        "label": "萌宠 / 动物",
+        "positive": ["a cute photo of a cat or kitten", "a cute photo of a dog or puppy", "an adorable animal photograph"],
+        "negative": ["a photo of a person", "a computer screenshot of text", "a photo of food", "a landscape without animals"],
     },
     "pet_cat": {
         "parent": "pet",
@@ -498,85 +449,131 @@ PRESETS: dict[str, dict[str, Any]] = {
         "positive": ["a cute photo of a dog or puppy"],
         "negative": ["a photo of a cat", "a photo of a person", "a screenshot of text", "a photo of food"],
     },
-    "pet_other": {
+    "pet_bird": {
         "parent": "pet",
-        "label": "其他萌宠 / 动物",
-        "positive": ["a cute photo of a rabbit, hamster, bird, duck, or small animal pet"],
+        "label": "鸟类 / 鹦鹉 / 鸭鸭",
+        "positive": ["a photo of a cute bird, parrot, duck, penguin, or owl"],
         "negative": ["a photo of a cat or dog", "a photo of a person", "a screenshot of text"],
     },
+    "pet_small": {
+        "parent": "pet",
+        "label": "仓鼠 / 兔子 / 小宠",
+        "positive": ["a cute photo of a rabbit, bunny, hamster, guinea pig, or capybara"],
+        "negative": ["a photo of a cat or dog", "a photo of a person", "a screenshot of text"],
+    },
+    "pet_wild": {
+        "parent": "pet",
+        "label": "野生 / 海洋动物",
+        "positive": ["a wildlife photo of a panda, fox, tiger, deer, fish, dolphin, or zoo animal"],
+        "negative": ["a photo of a person", "a screenshot of text", "a photo of food"],
+    },
+
+    # ==================== 8. 美食 / 餐饮 (5 子分支) ====================
     "food": {
         "label": "美食 / 餐饮",
-        "positive": [
-            "a delicious photo of food, meal, dessert, or restaurant dish",
-            "a close-up photo of drinks, coffee, or snacks",
-        ],
-        "negative": [
-            "a photo of a person",
-            "a computer screenshot of text",
-            "a landscape photo",
-            "an anime illustration",
-        ],
+        "positive": ["a delicious photo of food, meal, dessert, or restaurant dish", "a close-up photo of drinks, coffee, or snacks"],
+        "negative": ["a photo of a person", "a computer screenshot of text", "a landscape photo", "an anime illustration"],
     },
-    "food_meal": {
+    "food_hotpot": {
         "parent": "food",
-        "label": "正餐 / 火锅烧烤",
-        "positive": [
-            "a photo of Chinese hotpot, barbecue BBQ, noodles, rice dish, or restaurant dinner meal",
-        ],
+        "label": "火锅 / 烧烤 / 串串",
+        "positive": ["a photo of Chinese hotpot, spicy skewers, grilled meat barbecue BBQ on table"],
         "negative": ["coffee cup or cake dessert", "a photo of a person", "a screenshot of text"],
+    },
+    "food_chinese": {
+        "parent": "food",
+        "label": "中餐 / 面食 / 快餐",
+        "positive": ["a photo of Chinese stir-fry dishes, noodles, dumplings, fried rice, or bento meal"],
+        "negative": ["coffee cup or ice cream", "a photo of a person", "a screenshot of text"],
+    },
+    "food_western": {
+        "parent": "food",
+        "label": "西餐 / 汉堡 / 日料",
+        "positive": ["a photo of steak, pizza, burger, pasta, sushi, sashimi, or Japanese ramen"],
+        "negative": ["a photo of a person", "a screenshot of text", "a landscape photo"],
     },
     "food_drink": {
         "parent": "food",
-        "label": "奶茶 / 咖啡甜品",
-        "positive": [
-            "a photo of bubble tea, latte coffee cup, cake, ice cream, or pastry dessert",
-        ],
+        "label": "奶茶 / 咖啡 / 甜品",
+        "positive": ["a photo of bubble milk tea, latte coffee cup, cake, ice cream, or pastry dessert"],
         "negative": ["savory meat hotpot meal", "a photo of a person", "a screenshot of text"],
     },
     "food_snack": {
         "parent": "food",
-        "label": "水果 / 零食",
-        "positive": [
-            "a photo of fresh fruit, packaged snacks, chips, or fruit platter",
-        ],
+        "label": "水果 / 零食 / 烘焙",
+        "positive": ["a photo of fresh fruit platter, strawberries, packaged snacks, bread, or cookies"],
         "negative": ["a photo of a person", "a screenshot of text", "hotpot dinner"],
     },
+
+    # ==================== 9. 风景 / 建筑 / 交通 (5 子分支) ====================
     "scenery": {
-        "label": "风景 / 旅行建筑",
-        "positive": [
-            "a beautiful landscape photograph of mountains, sea, sky, or sunset",
-            "travel photography of city skyline or architecture",
-        ],
-        "negative": [
-            "a selfie portrait of a person",
-            "a computer screenshot of text",
-            "a photo of food",
-            "an internet meme",
-        ],
+        "label": "风景 / 建筑 / 交通",
+        "positive": ["a beautiful landscape photograph of mountains, sea, sky, or sunset", "travel photography of city skyline or architecture"],
+        "negative": ["a selfie portrait of a person", "a computer screenshot of text", "a photo of food", "an internet meme"],
     },
     "scenery_nature": {
         "parent": "scenery",
-        "label": "山水 / 日落天空",
-        "positive": [
-            "a natural landscape photo of mountains, ocean, clouds, sunset sky, or forest",
-        ],
+        "label": "山水 / 森林 / 草原",
+        "positive": ["a natural landscape photo of mountains, green forest, valley, snow peaks, or grassland"],
         "negative": ["city skyscrapers at night", "a photo of a person", "a screenshot of text"],
+    },
+    "scenery_sky": {
+        "parent": "scenery",
+        "label": "日落 / 晚霞 / 星空",
+        "positive": ["a scenic photo of colorful sunset sky, dramatic clouds, rainbow, moon, or starry night sky"],
+        "negative": ["indoor room", "a photo of a person", "a screenshot of text"],
+    },
+    "scenery_sea": {
+        "parent": "scenery",
+        "label": "海边 / 沙滩 / 湖泊",
+        "positive": ["a scenic photo of ocean waves, blue sea, sandy beach, island coast, or calm lake"],
+        "negative": ["indoor office", "a photo of a person selfie", "a screenshot of text"],
     },
     "scenery_city": {
         "parent": "scenery",
         "label": "城市夜景 / 建筑",
-        "positive": [
-            "city skyline night view, neon street buildings, bridge, or urban architecture photo",
-        ],
-        "negative": ["natural forest mountain without buildings", "a photo of a person", "a screenshot of text"],
+        "positive": ["city skyline night view, neon street buildings, bridge, or historic architecture photo"],
+        "negative": ["natural forest without buildings", "a photo of a person", "a screenshot of text"],
     },
     "scenery_car": {
         "parent": "scenery",
-        "label": "汽车 / 交通工具",
-        "positive": [
-            "a photo of a car, sports car, motorcycle, train, or airplane",
-        ],
+        "label": "汽车 / 摩托 / 飞机",
+        "positive": ["a photo of a car, sports car, motorcycle, high-speed train, or airplane"],
         "negative": ["a photo of a person portrait", "a photo of food", "a screenshot of text"],
+    },
+
+    # ==================== 10. 数码 / 手办 / 好物 (4 子分支) ====================
+    "goods": {
+        "label": "数码 / 手办 / 好物",
+        "positive": [
+            "a photo of computer hardware, mechanical keyboard, graphics card, smartphone, or camera gear",
+            "a photo of anime figure statue, Gundam plastic model kit, or collectible merchandise",
+        ],
+        "negative": ["a selfie portrait of a person", "a computer text chat screenshot", "a landscape nature photo", "a photo of food"],
+    },
+    "goods_pc": {
+        "parent": "goods",
+        "label": "电脑 / 显卡 / 桌面外设",
+        "positive": ["a photo of a PC gaming desk setup, RGB computer case, GPU graphics card, mechanical keyboard, or mouse"],
+        "negative": ["a real life portrait photo", "a photo of food", "a chat screenshot"],
+    },
+    "goods_phone": {
+        "parent": "goods",
+        "label": "手机 / 相机 / 数码",
+        "positive": ["a product photo of a smartphone, camera lens, tablet, headphones, or smartwatch"],
+        "negative": ["a real life portrait photo", "a photo of food", "a chat screenshot"],
+    },
+    "goods_figure": {
+        "parent": "goods",
+        "label": "手办 / 模型 / 谷子",
+        "positive": ["a real photo of an anime PVC figure, Gundam model kit, Lego set, or plush toy collectible on shelf"],
+        "negative": ["a 2D flat anime drawing", "a real life human portrait", "a chat text screenshot"],
+    },
+    "goods_cloth": {
+        "parent": "goods",
+        "label": "球鞋 / 包包 / 商品种草",
+        "positive": ["a product photo of sneakers, shoes, handbag, cosmetics, perfume bottle, or clothing item"],
+        "negative": ["a chat text screenshot", "a video game screenshot", "a landscape photo"],
     },
 }
 
@@ -585,13 +582,24 @@ ZH_HINT_MAP = {
     "小姐姐": "a photo of a pretty young Asian woman",
     "自拍": "a female selfie portrait photo",
     "写真": "fashion portrait photography of a young woman",
+    "汉服": "a pretty Asian woman wearing traditional Chinese hanfu dress",
+    "旗袍": "a pretty Asian woman wearing qipao cheongsam dress",
+    "女仆": "a cute girl wearing maid outfit or lolita dress",
+    "泳装": "a young woman in swimsuit at the beach",
     "二次元": "an anime character illustration artwork",
     "动漫": "japanese anime illustration drawing",
+    "手办": "a real photo of an anime PVC figure collectible",
     "猫": "a cute photo of a cat",
     "狗": "a cute photo of a dog",
     "宠物": "a cute photo of a pet animal",
     "美食": "a photo of delicious food dish",
+    "火锅": "a photo of Chinese hotpot meal",
+    "奶茶": "a photo of bubble milk tea drink",
     "风景": "a beautiful landscape scenery photograph",
+    "夜景": "city skyline night view neon lights",
+    "汽车": "a photo of a sports car or automobile",
+    "显卡": "a photo of a PC graphics card or computer hardware",
+    "键盘": "a photo of a mechanical keyboard desk setup",
     "截图": "a computer or phone screenshot of text UI",
     "游戏": "a video game screenshot",
     "发票": "a receipt or invoice document photo",
@@ -603,7 +611,6 @@ def _preprocess_image(path_str: str) -> np.ndarray | None:
     try:
         with Image.open(path_str) as im:
             im = im.convert("RGB")
-            # Resize shorter edge to 224 then center crop 224x224 (standard CLIP)
             w, h = im.size
             if w <= 0 or h <= 0:
                 return None
@@ -614,7 +621,7 @@ def _preprocess_image(path_str: str) -> np.ndarray | None:
             top = (nh - 224) // 2
             im = im.crop((left, top, left + 224, top + 224))
             arr = np.asarray(im, dtype=np.float32) / 255.0
-            arr = arr.transpose(2, 0, 1)  # HWC -> CHW
+            arr = arr.transpose(2, 0, 1)
             return arr
     except Exception:
         return None
@@ -634,14 +641,12 @@ class LocalAIClusterEngine:
         self._provider_name = "未加载"
         self._text_cache: dict[str, np.ndarray] = {}
 
-        # Current account embedding store: media_key -> float16(512,)
         self._account_key = ""
         self._cache_path: Path | None = None
         self._failed_cache_path: Path | None = None
         self._embeddings: dict[str, np.ndarray] = {}
         self._failed_keys: set[str] = set()
 
-        # Background indexing state
         self._running = False
         self._stop_flag = False
         self._total = 0
@@ -671,15 +676,12 @@ class LocalAIClusterEngine:
             raw_tok = Tokenizer.from_file(str(self.model_dir / "tokenizer.json"))
             self._tokenizer = raw_tok.compile() if hasattr(raw_tok, "compile") else raw_tok
 
-            # Text encoder runs fast on CPU; vision encoder tries DirectML GPU first, falls back to CPU
             self._text_sess = ort.InferenceSession(
                 str(self.model_dir / "text_model_quantized.onnx"),
                 providers=["CPUExecutionProvider"],
             )
-
-            vision_path = str(self.model_dir / "vision_model_quantized.onnx")
             self._vision_sess = ort.InferenceSession(
-                vision_path,
+                str(self.model_dir / "vision_model_quantized.onnx"),
                 providers=["CPUExecutionProvider"],
             )
             self._provider_name = "CPU INT8 加速"
@@ -713,9 +715,7 @@ class LocalAIClusterEngine:
                     self._embeddings = {}
             if failed_path.is_file():
                 try:
-                    import json as _json
-
-                    self._failed_keys = set(_json.loads(failed_path.read_text(encoding="utf-8")))
+                    self._failed_keys = set(json.loads(failed_path.read_text(encoding="utf-8")))
                 except Exception:
                     self._failed_keys = set()
 
@@ -728,34 +728,32 @@ class LocalAIClusterEngine:
             np.savez_compressed(tmp_path, keys=keys, embeds=vecs)
             tmp_path.replace(self._cache_path)
         if self._failed_cache_path and self._failed_keys:
-            import json as _json
-
             self._failed_cache_path.write_text(
-                _json.dumps(sorted(self._failed_keys), ensure_ascii=False),
+                json.dumps(sorted(self._failed_keys), ensure_ascii=False),
                 encoding="utf-8",
             )
 
     def encode_texts(self, prompts: list[str]) -> np.ndarray:
         self._ensure_loaded()
-        out_vecs = []
-        missing = [p for p in prompts if p not in self._text_cache]
+        missing = list(dict.fromkeys(p for p in prompts if p not in self._text_cache))
         if missing:
-            encs = self._tokenizer.encode_batch(missing)
-            padded = []
-            for e in encs:
-                ids = list(e.ids)[:77]
-                if len(ids) < 77:
-                    ids.extend([49407] * (77 - len(ids)))
-                padded.append(ids)
-            input_ids = np.array(padded, dtype=np.int64)
-            embeds = self._text_sess.run(None, {"input_ids": input_ids})[0].astype(np.float32)
-            norms = np.linalg.norm(embeds, axis=1, keepdims=True) + 1e-8
-            embeds = embeds / norms
-            for p, v in zip(missing, embeds):
-                self._text_cache[p] = v
-        for p in prompts:
-            out_vecs.append(self._text_cache[p])
-        return np.stack(out_vecs, axis=0)
+            # Batch encode in chunks of 64 for high throughput across all 76 presets
+            for i in range(0, len(missing), 64):
+                chunk = missing[i : i + 64]
+                encs = self._tokenizer.encode_batch(chunk)
+                padded = []
+                for e in encs:
+                    ids = list(e.ids)[:77]
+                    if len(ids) < 77:
+                        ids.extend([49407] * (77 - len(ids)))
+                    padded.append(ids)
+                input_ids = np.array(padded, dtype=np.int64)
+                embeds = self._text_sess.run(None, {"input_ids": input_ids})[0].astype(np.float32)
+                norms = np.linalg.norm(embeds, axis=1, keepdims=True) + 1e-8
+                embeds = embeds / norms
+                for p, v in zip(chunk, embeds):
+                    self._text_cache[p] = v
+        return np.stack([self._text_cache[p] for p in prompts], axis=0)
 
     def start_indexing(
         self, account_dir: str, items: list[dict[str, Any]], max_items: int = 0
@@ -764,7 +762,6 @@ class LocalAIClusterEngine:
         with self.lock:
             if self._running:
                 return self.status(items)
-            # Resume cleanly: skip already embedded or previously unreadable keys
             work_list: list[tuple[str, str]] = []
             seen_keys: set[str] = set()
             for it in items:
@@ -907,7 +904,7 @@ class LocalAIClusterEngine:
     def _compute_preset_counts(
         self, items: list[dict[str, Any]], threshold: float = 0.65
     ) -> list[dict[str, Any]]:
-        """Fast vectorized count + total_bytes for every built-in AI preset."""
+        """Vectorized count + total_bytes for all 76 built-in AI presets with single batched text encoding."""
         with self.lock:
             vecs_list: list[np.ndarray] = []
             sizes_list: list[int] = []
@@ -919,44 +916,40 @@ class LocalAIClusterEngine:
 
         if not vecs_list or not self.is_model_ready():
             return [
-                {
-                    "id": k,
-                    "parent": v.get("parent", ""),
-                    "label": v["label"],
-                    "count": 0,
-                    "total_bytes": 0,
-                }
+                {"id": k, "parent": v.get("parent", ""), "label": v["label"], "count": 0, "total_bytes": 0}
                 for k, v in PRESETS.items()
             ]
 
-        mat = np.stack(vecs_list, axis=0).astype(np.float32)
+        # Pre-encode all unique prompts across all 76 presets in one batched pass
+        all_prompts: list[str] = []
+        for spec in PRESETS.values():
+            all_prompts.extend(spec["positive"])
+            all_prompts.extend(spec["negative"])
+        unique_prompts = list(dict.fromkeys(all_prompts))
+        prompt_mat = self.encode_texts(unique_prompts)  # [U, 512]
+        p_idx = {p: i for i, p in enumerate(unique_prompts)}
+
+        mat = np.stack(vecs_list, axis=0).astype(np.float32)  # [M, 512]
+        sim_all = mat @ prompt_mat.T  # [M, U] — computed ONCE for all 76 presets!
         sizes_arr = np.array(sizes_list, dtype=np.int64)
+
         out: list[dict[str, Any]] = []
         for pid, spec in PRESETS.items():
-            try:
-                pos_vecs = self.encode_texts(spec["positive"])
-                neg_vecs = self.encode_texts(spec["negative"])
-                pos_best = np.max(mat @ pos_vecs.T, axis=1)
-                neg_best = np.max(mat @ neg_vecs.T, axis=1)
-                diff = np.clip((pos_best - neg_best) * 45.0, -20.0, 20.0)
-                probs = 1.0 / (1.0 + np.exp(-diff))
-                probs = np.where(pos_best >= 0.20, probs, probs * 0.5)
-                mask = probs >= threshold
-                out.append({
-                    "id": pid,
-                    "parent": spec.get("parent", ""),
-                    "label": spec["label"],
-                    "count": int(mask.sum()),
-                    "total_bytes": int(sizes_arr[mask].sum()),
-                })
-            except Exception:
-                out.append({
-                    "id": pid,
-                    "parent": spec.get("parent", ""),
-                    "label": spec["label"],
-                    "count": 0,
-                    "total_bytes": 0,
-                })
+            pos_cols = [p_idx[p] for p in spec["positive"]]
+            neg_cols = [p_idx[p] for p in spec["negative"]]
+            pos_best = np.max(sim_all[:, pos_cols], axis=1)
+            neg_best = np.max(sim_all[:, neg_cols], axis=1)
+            diff = np.clip((pos_best - neg_best) * 45.0, -20.0, 20.0)
+            probs = 1.0 / (1.0 + np.exp(-diff))
+            probs = np.where(pos_best >= 0.20, probs, probs * 0.5)
+            mask = probs >= threshold
+            out.append({
+                "id": pid,
+                "parent": spec.get("parent", ""),
+                "label": spec["label"],
+                "count": int(mask.sum()),
+                "total_bytes": int(sizes_arr[mask].sum()),
+            })
         return out
 
     def query(
@@ -985,19 +978,16 @@ class LocalAIClusterEngine:
             neg_prompts = spec["negative"]
             active_label = spec["label"]
 
-        pos_vecs = self.encode_texts(pos_prompts)  # [P, 512]
-        neg_vecs = self.encode_texts(neg_prompts)  # [N, 512]
+        pos_vecs = self.encode_texts(pos_prompts)
+        neg_vecs = self.encode_texts(neg_prompts)
 
         with self.lock:
             matched_items: list[dict[str, Any]] = []
-            keys_list: list[str] = []
             vecs_list: list[np.ndarray] = []
             for it in items:
-                mk = it.get("media_key", "")
-                vec = self._embeddings.get(mk)
+                vec = self._embeddings.get(it.get("media_key", ""))
                 if vec is not None:
                     matched_items.append(it)
-                    keys_list.append(mk)
                     vecs_list.append(vec)
 
         if not vecs_list:
@@ -1012,16 +1002,11 @@ class LocalAIClusterEngine:
                 "all_ids": [],
             }
 
-        mat = np.stack(vecs_list, axis=0).astype(np.float32)  # [M, 512]
-        pos_sim = mat @ pos_vecs.T  # [M, P]
-        neg_sim = mat @ neg_vecs.T  # [M, N]
-
-        # Standard binary margin scoring: strongest positive vs strongest competing negative
-        pos_best = np.max(pos_sim, axis=1)  # [M]
-        neg_best = np.max(neg_sim, axis=1)  # [M]
+        mat = np.stack(vecs_list, axis=0).astype(np.float32)
+        pos_best = np.max(mat @ pos_vecs.T, axis=1)
+        neg_best = np.max(mat @ neg_vecs.T, axis=1)
         diff = np.clip((pos_best - neg_best) * 45.0, -20.0, 20.0)
         probs = 1.0 / (1.0 + np.exp(-diff))
-        # Suppress low-absolute-similarity noise (e.g. blank or corrupted images)
         probs = np.where(pos_best >= 0.20, probs, probs * 0.5)
 
         hits: list[tuple[float, dict[str, Any]]] = []
@@ -1053,6 +1038,7 @@ class LocalAIClusterEngine:
             hits.sort(key=lambda x: (x[1].get("ext", ""), -x[0]))
         else:
             hits.sort(key=lambda x: x[0], reverse=True)
+
         total = len(hits)
         total_bytes = sum(it.get("total_size", 0) for _sc, it in hits)
         start = (page - 1) * page_size

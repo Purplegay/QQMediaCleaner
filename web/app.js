@@ -1079,6 +1079,7 @@ function renderAiSidebar(container) {
           pet: ["宠", "linear-gradient(135deg,#fb923c,#db2777)"],
           food: ["食", "linear-gradient(135deg,#f97316,#dc2626)"],
           scenery: ["景", "linear-gradient(135deg,#22c55e,#0284c7)"],
+          goods: ["物", "linear-gradient(135deg,#6366f1,#0ea5e9)"],
         };
         const [ico, bg] = iconMap[p.id] || ["AI", "#334155"];
         const subs = childrenByParent.get(p.id) || [];
