@@ -1215,6 +1215,8 @@ body {
 }
 
 .fav-folder-bar {
+  max-height: 30vh;
+  overflow-y: auto;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1222,6 +1224,29 @@ body {
   padding: 9px 18px;
   background: rgba(251, 191, 36, 0.08);
   border-bottom: 1px solid rgba(251, 191, 36, 0.28);
+}
+
+.fav-subrow {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(251, 191, 36, 0.18);
+}
+
+.fav-subtitle {
+  color: #fde68a;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.fav-chip.fav-cluster {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: #60a5fa;
+  color: #e0f2fe;
+  font-weight: 600;
 }
 
 .fav-chip {
@@ -1456,6 +1481,26 @@ body {
   font-size: 18px;
   cursor: pointer;
 }
+
+/* Account selection */
+#configModal .modal { width: 650px; }
+#configModal .modal-body { max-height: calc(100vh - 185px); overflow-y: auto; }
+#configModal button:disabled { cursor: wait; opacity: 0.6; }
+@media (max-width: 1400px) {
+  .topbar { flex-wrap: wrap; gap: 8px; }
+  .topbar-actions { flex-wrap: wrap; gap: 6px; }
+}
+#activeAccount { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#platformIcon.wechat { background: #16865c; }
+.source-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#cfgAccountDir { flex: 1; min-width: 0; }
+.source-help { background: var(--bg); padding: 10px 12px; border-radius: 9px; font-size: 13px; }
+.source-help summary { cursor: pointer; color: #93c5fd; }
+.source-help p { margin: 10px 0 0; color: #cbd5e1; line-height: 1.65; }
+.source-help .form-group { margin-top: 12px; }
+#sourceFeedback:empty { display: none; }
+#configModal #sourceFeedback { color: #fde68a; }
+#configModal #wxNote { color: #86efac; line-height: 1.55; }
 
 /* Modal */
 .modal-backdrop {

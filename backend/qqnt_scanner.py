@@ -264,6 +264,10 @@ def scan_qqnt_media(
     else:
         items = raw_items
 
+    return serialize_media(nt_data, items)
+
+
+def serialize_media(nt_data: Path, items: list[MediaItem]) -> dict[str, Any]:
     # Re-assign stable IDs and mark duplicate keys
     key_counts: dict[str, int] = {}
     for it in items:

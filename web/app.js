@@ -14,6 +14,7 @@ const state = {
   onlyDup: false,
   onlyFav: false,
   activeFavFolder: "all",
+  favDirect: false,
   targetFavFolder: "默认收藏",
   favFolders: [],
   itemSearch: "",
@@ -287,10 +288,7 @@ async function init() {
   const prefs = loadSavedPrefs();
   applySavedPrefsToForm(prefs);
   try {
-    const accData = await apiGet("/api/accounts");
-    state.accounts = accData.accounts || [];
-    populateAccountsSelect();
-
+    await detectAccounts();
     const cur = await apiGet(`/api/state?hide_video_thumbs=${state.hideVideoThumbs ? "1" : "0"}`);
     if (cur.account_dir) {
       applySummary(cur);
@@ -299,9 +297,12 @@ async function init() {
       }
       triggerAutoIncrementalAiOnReady();
       autoPurgeExpiredTrash();
-    } else if (prefs.account_dir || state.accounts.length > 0) {
+    } else if (prefs.account_dir || state.accounts.length === 1) {
       const targetDir = prefs.account_dir || state.accounts[0].account_dir;
-      $("cfgAccountDir").value = targetDir;
+      selectAccount(targetDir);
+      if (state.accounts.some(a => a.account_dir === targetDir && a.platform === "wechat")) {
+        $("groupList").textContent = "正在扫描微信图片和视频，首次读取请稍候…";
+      }
       await runScan({
         account_dir: targetDir,
         decrypted_db_dir: prefs.decrypted_db_dir || "",
@@ -310,31 +311,70 @@ async function init() {
         include_emoji: Boolean(prefs.include_emoji),
         include_file_media: Boolean(prefs.include_file_media),
       });
+    } else {
+      $("btnConfig").click();
     }
   } catch (err) {
+    $("btnConfig").click();
+    $("sourceFeedback").textContent = err.message;
     showToast(`初始化失败：${err.message}`);
   }
 }
 
-function populateAccountsSelect() {
-  const sel = $("cfgAccountSelect");
-  sel.innerHTML = "";
-  if (!state.accounts.length) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "未自动检测到本机 QQNT 账号，请手动填写路径";
-    sel.appendChild(opt);
-    return;
+function selectAccount(path) {
+  $("cfgAccountDir").value = path;
+  $("cfgAccountSelect").value = path;
+  const wx = state.accounts.find(a => a.account_dir === path)?.platform === "wechat";
+  $("wxNote").classList.toggle("hidden", !wx);
+  $("qqOptions").classList.toggle("hidden", wx);
+  $("cfgIncludeEmoji").closest("label").classList.toggle("hidden", wx);
+}
+
+async function detectAccounts(base = "") {
+  const result = await apiGet("/api/accounts" + (base ? "?base=" + encodeURIComponent(base) : ""));
+  const found = result.accounts || [];
+  if (!base) {
+    // Recheck the last successfully selected location for each app, including moved libraries.
+    const prefs = loadSavedPrefs();
+    const saved = new Set([prefs.account_dir, prefs.qq_dir, prefs.wechat_dir]);
+    for (const dir of saved) {
+      if (!dir || found.some(a => a.account_dir === dir)) continue;
+      try {
+        const manual = await apiGet("/api/accounts?base=" + encodeURIComponent(dir));
+        found.push(...(manual.accounts || []));
+      } catch {
+        // A removable drive may be unavailable. Keep the other detected accounts.
+      }
+    }
   }
-  state.accounts.forEach((acc) => {
-    const opt = document.createElement("option");
-    opt.value = acc.account_dir;
-    const encCnt = acc.db_status?.encrypted_dbs?.length || 0;
-    const plainCnt = acc.db_status?.plaintext_dbs?.length || 0;
-    const dbTag = plainCnt > 0 ? `明文库 ${plainCnt}` : encCnt > 0 ? `加密库 ${encCnt}` : "无库";
-    opt.textContent = `QQ ${acc.uin} (${dbTag}) - ${acc.account_dir}`;
-    sel.appendChild(opt);
-  });
+  const sel = $("cfgAccountSelect");
+  const feedback = $("sourceFeedback");
+  if (base && !found.length) {
+    feedback.textContent = "这里没有找到账号。请核对下方帮助，选择存储目录或账号文件夹。";
+    $("sourceHelp").open = true;
+    return false;
+  }
+  const candidates = base ? [...found, ...state.accounts] : found;
+  state.accounts = [...new Map(candidates.map(a => [a.account_dir, a])).values()];
+  const wxCount = state.accounts.filter(a => a.platform === "wechat").length;
+  $("accountCount").textContent = `已检测到 QQ ${state.accounts.length - wxCount} 个 · 微信 ${wxCount} 个`;
+  sel.replaceChildren(new Option("请选择账号，或在下方指定目录", ""));
+  for (const acc of state.accounts) {
+    const label = acc.platform === "wechat" ? "微信 " + acc.version : "QQ";
+    sel.add(new Option(`${label} · ${acc.uin}  —  ${acc.account_dir}`, acc.account_dir));
+  }
+  const current = state.summary?.account_dir || $("cfgAccountDir").value;
+  if (base && found.length > 1) {
+    selectAccount(base);
+    feedback.textContent = `在这个目录发现 ${found.length} 个账号，请在上方选择一个。`;
+    sel.focus();
+    return false;
+  }
+  const useFirst = base || (!current && found.length === 1);
+  selectAccount(useFirst ? found[0].account_dir : current);
+  feedback.textContent = base ? "已识别账号，点击「开始扫描」切换。" : "";
+  $("sourceHelp").open = !state.accounts.length;
+  return true;
 }
 
 async function triggerAutoIncrementalAiOnReady() {
@@ -368,7 +408,7 @@ function setupIncrementalWatcher() {
       const res = await apiPost("/api/incremental-sync", { auto_ai_index: true });
       if (res.added_count > 0) {
         if (res.state) applySummary(res.state);
-        showToast(`自动发现 ${res.added_count} 张 QQ 新图，已同步并增量 AI 建库`);
+        showToast(`自动发现 ${res.added_count} 张新图，已同步并增量 AI 建库`);
         if (state.sidebarMode === "ai") {
           await refreshAiStatus(true);
         } else if (state.sidebarMode === "session") {
@@ -384,7 +424,7 @@ function setupIncrementalWatcher() {
 }
 
 async function runScan(payload) {
-  showToast("正在扫描 QQNT 图片和视频...");
+  showToast("正在扫描本机图片和视频…");
   const summary = await apiPost("/api/scan", payload);
   state.activeSourceId = "all";
   state.page = 1;
@@ -432,6 +472,12 @@ function updateFavoriteBadge(count, folders = null) {
   }
   if (Array.isArray(folders)) {
     state.favFolders = folders;
+    if (!folders.some(f => f.name === state.activeFavFolder)) {
+      state.activeFavFolder = "all";
+      state.favDirect = false;
+    }
+    if (!folders.some(f => f.name === state.targetFavFolder)) state.targetFavFolder = "默认收藏";
+    if (!folders.some(f => f.name === state.recFavFolder)) state.recFavFolder = "all";
     syncFavFolderSelects();
     renderFavFolderBar();
   }
@@ -460,6 +506,16 @@ function syncFavFolderSelects() {
   }
 }
 
+function favPath(name) {
+  const path = [];
+  let folder = state.favFolders.find(f => f.name === name);
+  while (folder) {
+    path.unshift(folder);
+    folder = folder.parent && state.favFolders.find(f => f.name === folder.parent);
+  }
+  return path;
+}
+
 function renderFavFolderBar() {
   const bar = $("favFolderBar");
   if (!bar) return;
@@ -469,26 +525,45 @@ function renderFavFolderBar() {
   bar.classList.toggle("hidden", !showBar);
   if (!showBar) return;
 
-  const totalFav = state.favFolders.reduce((acc, f) => acc + (f.count || 0), 0);
+  const roots = state.favFolders.filter(f => !f.parent);
+  const totalFav = roots.reduce((acc, f) => acc + (f.count || 0), 0);
+  const path = favPath(state.activeFavFolder);
+  const parents = new Set(state.favFolders.map(f => f.parent));
+  const chip = (f) => {
+    const label = f.parent ? f.name.slice(f.parent.length + 3) : f.name;
+    const canDelete = f.name !== "默认收藏" && !parents.has(f.name);
+    return `
+      <button type="button" class="fav-chip ${path.includes(f) ? "active" : ""}" data-fav-folder="${escapeHtml(f.name)}">
+        <span>${escapeHtml(label)} (${f.count || 0})</span>
+        ${canDelete ? `<span class="fav-del" data-del-fav-folder="${escapeHtml(f.name)}" title="删除并将收藏移回「${escapeHtml(f.parent || "默认收藏")}」">✕</span>` : ""}
+      </button>`;
+  };
   const chips = [
     `<button type="button" class="fav-chip ${state.activeFavFolder === "all" ? "active" : ""}" data-fav-folder="all">全部收藏 (${totalFav})</button>`,
-    ...state.favFolders.map(
-      (f) => `
-      <button type="button" class="fav-chip ${state.activeFavFolder === f.name ? "active" : ""}" data-fav-folder="${escapeHtml(f.name)}">
-        <span>${escapeHtml(f.name)} (${f.count || 0})</span>
-        ${f.name !== "默认收藏" ? `<span class="fav-del" data-del-fav-folder="${escapeHtml(f.name)}" title="删除此收藏夹（图片会安全保留在默认收藏）">✕</span>` : ""}
-      </button>`
-    ),
+    ...roots.map(chip),
     `<button type="button" class="fav-chip" id="btnNewFavFolder" style="border-style:dashed;">＋ 新建收藏夹</button>`,
     `<button type="button" class="fav-chip" id="btnAutoClassifyFav" style="background:linear-gradient(135deg,#ec4899,#8b5cf6);border-color:transparent;color:#fff;font-weight:600;">✨ AI 一键智能分类</button>`,
-    `<button type="button" class="fav-chip" id="btnFavSubClusters" style="background:rgba(59,130,246,0.22);border-color:#60a5fa;color:#e0f2fe;font-weight:600;">👤 ArcFace 人脸/子聚类</button>`,
   ];
+  for (const parent of path) {
+    const children = state.favFolders.filter(f => f.parent === parent.name);
+    const current = parent.name === state.activeFavFolder;
+    const key = escapeHtml(parent.name);
+    chips.push(`<div class="fav-subrow">
+      <span class="fav-subtitle">↳ ${escapeHtml(parent.parent ? parent.name.slice(parent.parent.length + 3) : parent.name)}</span>
+      ${children.length ? `
+        <button class="fav-chip ${current && !state.favDirect ? "active" : ""}" data-fav-folder="${key}">全部 (${parent.count})</button>
+        <button class="fav-chip ${current && state.favDirect ? "active" : ""}" data-fav-folder="${key}" data-direct="1">未细分 (${parent.direct_count})</button>
+        ${children.map(chip).join("")}` : ""}
+      ${current ? `<button class="fav-chip fav-cluster" id="btnFavSubClusters" title="仅对本层未细分的图片按人脸或风格聚类">ArcFace 继续细分</button>` : ""}
+    </div>`);
+  }
   bar.innerHTML = chips.join("");
 
   bar.querySelectorAll("[data-fav-folder]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       if (e.target.dataset.delFavFolder) return;
       state.activeFavFolder = btn.dataset.favFolder;
+      state.favDirect = btn.dataset.direct === "1";
       if (state.activeFavFolder !== "all") {
         state.targetFavFolder = state.activeFavFolder;
         syncFavFolderSelects();
@@ -503,11 +578,17 @@ function renderFavFolderBar() {
     delBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
       const name = delBtn.dataset.delFavFolder;
-      if (!window.confirm(`确定删除收藏夹「${name}」吗？（里面的收藏会自动移回「默认收藏」，不会丢失）`)) return;
+      const parent = state.favFolders.find(f => f.name === name)?.parent;
+      const fallback = parent || "默认收藏";
+      if (!window.confirm(`确定删除「${name}」吗？里面的收藏会移回「${fallback}」。`)) return;
       try {
         const res = await apiPost("/api/favorites/folders", { action: "delete", name });
-        if (state.activeFavFolder === name) state.activeFavFolder = "all";
-        if (state.targetFavFolder === name) state.targetFavFolder = "默认收藏";
+        if (state.activeFavFolder === name) state.activeFavFolder = parent || "all";
+        if (state.targetFavFolder === name) state.targetFavFolder = fallback;
+        if (state.recFavFolder === name) state.recFavFolder = fallback;
+        state.favDirect = false;
+        state.page = 1;
+        savePrefs({ target_fav_folder: state.targetFavFolder, rec_fav_folder: state.recFavFolder });
         updateFavoriteBadge(res.favorite_count, res.fav_folders);
         loadItems();
         showToast(`已删除收藏夹「${name}」`);
@@ -563,9 +644,18 @@ function renderFavFolderBar() {
   const subClsBtn = $("btnFavSubClusters");
   if (subClsBtn) {
     subClsBtn.onclick = () => {
+      const folder = state.favFolders.find(f => f.name === state.activeFavFolder);
+      if (folder?.direct_count == null) {
+        showToast("请重新运行 start.bat 并刷新页面，以启用收藏子分类");
+        return;
+      }
+      if (!folder.direct_count) {
+        showToast("本层已全部细分，请选择一个子分类继续");
+        return;
+      }
       state.clusterContext = "favorites";
       if ($("favClusterModalTitle")) {
-        $("favClusterModalTitle").textContent = "🧩 收藏夹 AI 相似人物 / 风格子聚类";
+        $("favClusterModalTitle").textContent = `细分「${folder.name}」 · 本层未细分 ${folder.direct_count} 项`;
       }
       $("favClusterModal").classList.remove("hidden");
       syncFavClusterThresholdOptions();
@@ -592,7 +682,11 @@ function syncFavClusterThresholdOptions() {
   }
 }
 
+let clusterRequest = 0;
+
 async function loadFavSubClusters() {
+  const request = ++clusterRequest;
+  const parent = state.activeFavFolder;
   const list = $("favClusterList");
   const mode = $("favClusterMode").value || "arcface";
   const th = $("favClusterThreshold").value || (mode === "arcface" ? "0.45" : "0.86");
@@ -613,12 +707,13 @@ async function loadFavSubClusters() {
       });
     } else {
       const qs = new URLSearchParams({
-        fav_folder: state.activeFavFolder || "all",
+        fav_folder: parent,
         mode,
         threshold: th,
       });
       res = await apiGet(`/api/favorites/ai-subclusters?${qs.toString()}`);
     }
+    if (request !== clusterRequest) return;
     if (!res.clusters || !res.clusters.length) {
       $("favClusterSummary").textContent =
         mode === "arcface"
@@ -651,7 +746,7 @@ async function loadFavSubClusters() {
               </div>
               <div class="session-actions">
                 <button class="btn btn-sm btn-secondary" data-fcl-select="${escapeHtml(cl.cluster_id)}">勾选本组</button>
-                <button class="btn btn-sm btn-primary" data-fcl-save="${escapeHtml(cl.cluster_id)}">存为独立收藏夹</button>
+                <button class="btn btn-sm btn-primary" data-fcl-save="${escapeHtml(cl.cluster_id)}">${isAiCtx ? "存为独立收藏夹" : "存为子分类"}</button>
                 ${isAiCtx ? `<button class="btn btn-sm btn-danger-soft" data-fcl-recycle="${escapeHtml(cl.cluster_id)}">移入回收站</button>` : ""}
               </div>
             </div>
@@ -677,19 +772,30 @@ async function loadFavSubClusters() {
       btn.addEventListener("click", async () => {
         const cl = cMap.get(btn.dataset.fclSave);
         if (!cl) return;
-        const prefix =
-          !isAiCtx && state.activeFavFolder && state.activeFavFolder !== "all" && state.activeFavFolder !== "默认收藏"
-            ? `${state.activeFavFolder} / `
-            : "";
-        const defaultName = `${prefix}${cl.suggested_name}`;
-        const name = window.prompt("请输入新子收藏夹名称（受保护，不会被 AI 一键分类覆盖）：", defaultName);
-        if (!name || !name.trim()) return;
-        await toggleFavorite(cl.item_ids, true, name.trim());
-        if (!isAiCtx) {
-          state.activeFavFolder = name.trim();
-          renderFavFolderBar();
-          loadItems();
+        if (isAiCtx) {
+          const name = window.prompt("请输入收藏夹名称：", cl.suggested_name);
+          if (name?.trim()) await toggleFavorite(cl.item_ids, true, name.trim());
+          return;
+        }
+        let suggestion = cl.suggested_name;
+        let n = 2;
+        while (state.favFolders.some(f => f.name === `${parent} / ${suggestion}`)) {
+          suggestion = `${cl.suggested_name} (${n++})`;
+        }
+        const name = window.prompt(`在「${parent}」下新建子分类，输入子分类名称：`, suggestion)?.trim();
+        if (!name) return;
+        btn.disabled = true;
+        try {
+          const saved = await apiPost("/api/favorites/subfolder", { parent, name, item_ids: cl.item_ids });
+          updateFavoriteBadge(saved.favorite_count, saved.fav_folders);
           $("favClusterModal").classList.add("hidden");
+          state.page = 1;
+          await loadItems();
+          showToast(`已将 ${saved.changed} 项归入「${saved.folder}」`);
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
         }
       });
     });
@@ -702,7 +808,7 @@ async function loadFavSubClusters() {
       });
     });
   } catch (err) {
-    $("favClusterSummary").textContent = `子聚类失败：${err.message}`;
+    if (request === clusterRequest) $("favClusterSummary").textContent = `子聚类失败：${err.message}`;
   }
 }
 
@@ -710,6 +816,7 @@ function openMyFavoritesView() {
   // Switch to normal media grid with clean filters showing ALL favorited items
   state.onlyFav = true;
   state.activeFavFolder = "all";
+  state.favDirect = false;
   state.onlyDup = false;
   state.mediaType = "all";
   state.month = "all";
@@ -828,7 +935,7 @@ async function loadTrashList() {
           <div class="meta-kv"><span>体积</span><strong>${formatBytes(entry.total_size)}</strong></div>
           <div class="meta-kv"><span>原始路径</span><code>${escapeHtml(entry.orig_path)}</code></div>
           <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px;">
-            <button class="btn btn-primary" id="btnTrashPrevRestore">↩ 还原到原 QQ 目录</button>
+            <button class="btn btn-primary" id="btnTrashPrevRestore">↩ 还原到原目录</button>
             <button class="btn btn-danger" id="btnTrashPrevDel">✕ 彻底删除</button>
           </div>
         `;
@@ -860,7 +967,7 @@ async function restoreTrash(trashIds) {
   try {
     const res = await apiPost("/api/trash/restore", { trash_ids: trashIds });
     if (res.state) applySummary(res.state);
-    showToast(`已成功还原 ${res.restored_count} 项到原 QQ 目录`);
+    showToast(`已成功还原 ${res.restored_count} 项到原目录`);
     await loadTrashList();
     if (state.sidebarMode === "ai") await refreshAiStatus(true);
     else if (state.sidebarMode === "session") await loadSessions();
@@ -887,6 +994,18 @@ async function deleteTrashPermanent(trashIds, deleteAll) {
 
 function applySummary(summary, opts = {}) {
   state.summary = summary;
+  const wx = summary.platform === "wechat";
+  const account = summary.account_dir?.split(/[\\/]/).pop();
+  $("platformIcon").textContent = wx ? "微" : "Q";
+  $("platformIcon").classList.toggle("wechat", wx);
+  $("activeAccount").textContent = summary.is_demo ? "演示数据" : `${wx ? "微信" : "QQ"} · ${account}`;
+  $("activeAccount").title = summary.account_dir || "";
+  $("btnJunkClean").classList.toggle("hidden", wx);
+  $("diagBanner").classList.toggle("hidden", !wx);
+  $("btnBannerDemo").classList.toggle("hidden", wx);
+  $("diagBannerText").textContent = wx
+    ? `微信 · 图片可能是消息缩略图。已跳过 ${summary.diagnostics?.skipped_dat || 0} 个 .dat 缓存，未读取聊天数据库。`
+    : "";
   if (Array.isArray(summary.feature_groups)) {
     state.featureGroups = summary.feature_groups;
   } else if (summary.feature_groups === null) {
@@ -916,8 +1035,6 @@ function applySummary(summary, opts = {}) {
     monthSel.value = prevMonth;
   }
 
-  // Hide noisy encryption warning banner when source tab is auto-hidden
-  $("diagBanner").classList.add("hidden");
 
   syncSourceTabVisibility(summary);
   renderGroupList();
@@ -1298,6 +1415,7 @@ async function loadItems(append = false) {
     only_dup: state.onlyDup ? "1" : "0",
     only_fav: state.onlyFav ? "1" : "0",
     fav_folder: state.onlyFav ? state.activeFavFolder : "all",
+    fav_direct: state.onlyFav && state.favDirect ? "1" : "0",
     hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     q: state.itemSearch,
     sort: state.sort,
@@ -1319,7 +1437,7 @@ async function loadItems(append = false) {
     $("activeGroupTitle").textContent =
       state.activeFavFolder === "all"
         ? "★ 我的收藏 · 全部（受防误删保护）"
-        : `★ 收藏夹：${state.activeFavFolder}`;
+        : `★ 收藏夹：${state.activeFavFolder}${state.favDirect ? " · 未细分" : ""}`;
   } else if (state.sidebarMode === "feature") {
     $("activeGroupTitle").textContent = activeFeat ? activeFeat.label : "全部智能特征";
   } else if (state.sidebarMode === "month") {
@@ -1920,7 +2038,9 @@ function updateGridCardFavoriteInPlace(itemIds, favorite, res) {
     (isAi && state.aiExcludeFav && favorite) ||
     (isAi && state.aiOnlyFav && !favorite) ||
     (!isAi && state.onlyFav && !favorite) ||
-    (!isAi && state.onlyFav && state.activeFavFolder !== "all" && favorite && res && res.folder && res.folder !== state.activeFavFolder);
+    (!isAi && state.onlyFav && state.activeFavFolder !== "all" && favorite && res?.folder &&
+      res.folder !== state.activeFavFolder &&
+      (state.favDirect || !favPath(res.folder).some(f => f.name === state.activeFavFolder)));
 
   if (shouldRemove) {
     removeGridCardsInPlace(itemIds);
@@ -3028,7 +3148,10 @@ function bindEvents() {
   });
   $("filterOnlyFav").addEventListener("change", (e) => {
     state.onlyFav = e.target.checked;
-    if (!state.onlyFav) state.activeFavFolder = "all";
+    if (!state.onlyFav) {
+      state.activeFavFolder = "all";
+      state.favDirect = false;
+    }
     renderFavFolderBar();
     reloadFromFirst();
   });
@@ -3554,41 +3677,68 @@ function bindEvents() {
   $("btnBannerDemo").addEventListener("click", loadDemo);
 
   const openConfig = () => {
-    if (state.summary?.account_dir && !$("cfgAccountDir").value) {
-      $("cfgAccountDir").value = state.summary.account_dir;
-    }
+    if (state.summary?.account_dir && !state.summary.is_demo) selectAccount(state.summary.account_dir);
     $("configModal").classList.remove("hidden");
   };
   $("btnConfig").addEventListener("click", openConfig);
   $("btnBannerConfig").addEventListener("click", openConfig);
   $("btnCloseConfig").addEventListener("click", () => $("configModal").classList.add("hidden"));
   $("btnCancelConfig").addEventListener("click", () => $("configModal").classList.add("hidden"));
-
   $("cfgAccountSelect").addEventListener("change", (e) => {
-    if (e.target.value) $("cfgAccountDir").value = e.target.value;
+    selectAccount(e.target.value);
+    $("sourceFeedback").textContent = "";
+  });
+  $("cfgAccountDir").addEventListener("input", e => {
+    selectAccount(e.target.value);
+    $("sourceFeedback").textContent = "";
   });
 
-  $("btnStartScan").addEventListener("click", async () => {
-    const accountDir = $("cfgAccountDir").value.trim();
-    if (!accountDir) {
-      showToast("请先填写 QQNT 账号目录");
-      return;
+  async function withSourceControlsLocked(action) {
+    const controls = $("configModal").querySelectorAll("input, button, select");
+    controls.forEach(el => el.disabled = true);
+    try {
+      await action();
+    } catch (err) {
+      $("sourceFeedback").textContent = err.message;
+      $("sourceHelp").open = true;
+    } finally {
+      controls.forEach(el => el.disabled = false);
     }
+  }
+  $("btnDetectAccounts").onclick = () => withSourceControlsLocked(() => detectAccounts());
+  $("btnLocateAccount").onclick = () => withSourceControlsLocked(() => {
+    const dir = $("cfgAccountDir").value.trim();
+    if (!dir) throw new Error("请先粘贴存储路径，或点击「浏览」。");
+    return detectAccounts(dir);
+  });
+  $("btnPickAccount").onclick = () => withSourceControlsLocked(async () => {
+    const res = await apiPost("/api/pick-folder", { account: true });
+    if (res.folder_path) {
+      selectAccount(res.folder_path);
+      await detectAccounts(res.folder_path);
+    }
+  });
+  $("btnStartScan").onclick = () => withSourceControlsLocked(async () => {
+    const dir = $("cfgAccountDir").value.trim();
+    if (!dir) throw new Error("请先选择 QQ 或微信账号。");
+    if (!(await detectAccounts(dir))) return;
     const scanCfg = {
-      account_dir: accountDir,
+      account_dir: $("cfgAccountDir").value,
       decrypted_db_dir: $("cfgDecryptedDbDir").value.trim(),
       mapping_json_path: $("cfgMappingJson").value.trim(),
       merge_thumbs: $("cfgMergeThumbs").checked,
       include_emoji: $("cfgIncludeEmoji").checked,
       include_file_media: $("cfgIncludeFile").checked,
     };
-    savePrefs(scanCfg);
-    $("configModal").classList.add("hidden");
-    try {
-      await runScan(scanCfg);
-    } catch (err) {
-      showToast(`扫描失败：${err.message}`);
-    }
+    $("sourceFeedback").textContent = "正在扫描，首次计算文件摘要可能需要一些时间…";
+    const summary = await apiPost("/api/scan", scanCfg);
+    savePrefs({
+      ...scanCfg,
+      account_dir: summary.account_dir,
+      [summary.platform + "_dir"]: summary.account_dir,
+    });
+    // Clear the previous account's selections, preview lists and outstanding requests.
+    window.location.reload();
   });
 
   $("btnClosePreview").addEventListener("click", () => {
@@ -3658,7 +3808,7 @@ function bindEvents() {
     const box = $("batchMatchResult");
     box.classList.remove("hidden");
     $("batchMatchSummary").innerHTML =
-      `共检测 <strong>${res.sample_count}</strong> 个样本文件 → 精准命中 QQNT 本地缓存 <strong>${res.matched_count}</strong> 项` +
+      `共检测 <strong>${res.sample_count}</strong> 个样本文件 → 精准命中 当前账号媒体 <strong>${res.matched_count}</strong> 项` +
       `（含 <strong>${res.matched_thumb_count}</strong> 个关联缩略图），合计可释放 <strong>${formatBytes(res.matched_bytes)}</strong>。`;
   };
 
@@ -3685,7 +3835,7 @@ function bindEvents() {
       return;
     }
     try {
-      showToast("正在批量计算 MD5 并反查 QQNT 目录...");
+      showToast("正在批量计算 MD5 并反查当前账号目录...");
       const res = await apiPost("/api/match-folder", { folder_path: folder });
       showMatchResult(res);
     } catch (err) {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QQNT 图片视频分组清理器</title>
+  <title>QQ 与微信媒体清理器</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,10 +11,10 @@
     <!-- 顶部栏 -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-icon">Q</div>
+        <div class="brand-icon" id="platformIcon">图</div>
         <div>
-          <h1>QQNT 图片视频清理器</h1>
-          <p class="subtitle">按好友 / 群聊（头像 · 备注 · 昵称）智能分组整理与安全清理</p>
+          <h1>QQ 与微信媒体清理器</h1>
+          <p class="subtitle" id="activeAccount">自动检测本机账号</p>
         </div>
       </div>
 
@@ -53,7 +53,7 @@
     <div class="banner hidden" id="diagBanner">
       <div class="banner-text" id="diagBannerText"></div>
       <div class="banner-actions">
-        <button class="btn btn-sm btn-secondary" id="btnBannerConfig">配置解密库 / JSON</button>
+        <button class="btn btn-sm btn-secondary" id="btnBannerConfig">切换数据源</button>
         <button class="btn btn-sm btn-primary" id="btnBannerDemo">体验演示数据</button>
       </div>
     </div>
@@ -86,7 +86,7 @@
         </div>
 
         <div class="group-list" id="groupList">
-          <div class="empty-hint">请先扫描本机 QQNT 目录或点击右上角「加载演示数据」</div>
+          <div class="empty-hint">请在「数据源」中选择 QQ 或微信账号</div>
         </div>
       </aside>
 
@@ -338,20 +338,37 @@
   <div class="modal-backdrop hidden" id="configModal">
     <div class="modal">
       <div class="modal-header">
-        <h2>数据源配置（QQNT 9.9.x）</h2>
+        <h2>选择数据源</h2>
         <button class="icon-btn" id="btnCloseConfig">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <label>自动发现的本机 QQNT 账号</label>
+          <div class="source-line">
+            <label for="cfgAccountSelect" id="accountCount">正在检测本机账号…</label>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnDetectAccounts">重新检测</button>
+          </div>
           <select id="cfgAccountSelect" class="select full-width"></select>
+          <div class="form-hint">一次查看一个账号，收藏、回收站和 AI 索引按账号保存。</div>
         </div>
-
         <div class="form-group">
-          <label>QQNT 账号目录（包含 nt_qq 文件夹）</label>
-          <input type="text" id="cfgAccountDir" class="input full-width" placeholder="例如：C:\Users\admin\Documents\Tencent Files\123456789" />
+          <label for="cfgAccountDir">手动指定目录</label>
+          <div class="source-line">
+            <input type="text" id="cfgAccountDir" class="input" placeholder="粘贴软件中的存储路径或账号文件夹" />
+            <button class="btn btn-secondary" id="btnPickAccount">浏览…</button>
+            <button class="btn btn-secondary" id="btnLocateAccount">识别账号</button>
+          </div>
+          <div class="form-hint" id="sourceFeedback" role="status"></div>
         </div>
-
+        <details class="source-help" id="sourceHelp">
+          <summary>在哪里查看 QQ 和微信的存储位置？</summary>
+          <p><b>QQ</b>　左下角 ☰ → 设置 → 文件管理，部分版本在「存储管理」中。打开保存位置，找到 Tencent Files 下含 nt_qq 的 QQ 号文件夹。</p>
+          <p><b>微信 4.x</b>　左下角 ☰ → 设置 → 账号与存储或存储空间 → 存储位置。找到 xwechat_files 下含 msg 的账号文件夹。</p>
+          <p><b>微信 3.x</b>　设置 → 文件管理 → 打开文件夹。找到 WeChat Files 下含 FileStorage 的账号文件夹。</p>
+          <p>点资源管理器地址栏复制路径，粘贴到上方后点「识别账号」。可直接选择总目录，再从列表挑账号，无需更改原软件设置。</p>
+        </details>
+        <div id="wxNote" class="form-hint hidden">微信仅扫描可读取的图片、消息缩略图和视频。跳过 .dat 缓存，不读取聊天数据库。首次扫描需要计算文件摘要。</div>
+        <details id="qqOptions" class="source-help">
+          <summary>QQ 来源关联（可选）</summary>
         <div class="form-group">
           <label>已解密 SQLite 数据库目录（可选，用于精确关联头像/备注/昵称/群）</label>
           <input type="text" id="cfgDecryptedDbDir" class="input full-width" placeholder="例如：D:\qq_decrypted_db（含明文 nt_msg.db / profile_info.db / group_info.db）" />
@@ -366,6 +383,7 @@
           <input type="text" id="cfgMappingJson" class="input full-width" placeholder="例如：D:\qq_mapping.json" />
         </div>
 
+        </details>
         <div class="form-row">
           <label class="checkbox-inline">
             <input type="checkbox" id="cfgMergeThumbs" checked />
@@ -445,18 +463,18 @@
   <div class="modal-backdrop hidden" id="batchMatchModal">
     <div class="modal">
       <div class="modal-header">
-        <h2>MD5 批量反查与物理根除（联动 QQ）</h2>
+        <h2>MD5 批量反查</h2>
         <button class="icon-btn" id="btnCloseBatchMatch">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-hint" style="line-height:1.6;">
-          在 QQ 某个群或好友的「聊天记录 → 图片与视频」中多选「另存为」到任意临时文件夹，在此选择该文件夹，即可批量反查 <code>nt_data</code> 中所有对应的原图、缩略图与重复副本，一键物理根除或归类分组。
+          在 QQ 或微信的「聊天记录 → 图片与视频」中多选「另存为」到任意临时文件夹，在此选择该文件夹，即可批量反查 当前账号中匹配的媒体与重复副本，一键物理根除或归类分组。
         </div>
 
         <div class="form-group">
           <label>方式一：选择整个文件夹批量反查（支持成百上千个文件 / 大视频）</label>
           <div style="display:flex;gap:8px;">
-            <input type="text" id="batchFolderInput" class="input" style="flex:1;" placeholder="选择或粘贴从 QQ 另存出来的文件夹路径" />
+            <input type="text" id="batchFolderInput" class="input" style="flex:1;" placeholder="选择或粘贴从 QQ 或微信另存出来的文件夹路径" />
             <button class="btn btn-secondary" id="btnPickFolder">选择文件夹</button>
             <button class="btn btn-primary" id="btnRunFolderMatch">开始反查</button>
           </div>

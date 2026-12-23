@@ -24,7 +24,8 @@ from backend.batch_matcher import (
 from backend.demo_generator import generate_demo_qqnt_dataset
 from backend.face_cluster import LocalArcFaceEngine
 from backend.feature_analyzer import build_feature_groups
-from backend.qqnt_scanner import detect_qqnt_accounts, extract_media_key, scan_qqnt_media
+from backend.media_accounts import account_root, detect_accounts, scan_wechat_media, wechat_layout
+from backend.qqnt_scanner import extract_media_key, scan_qqnt_media
 from backend.safe_cleaner import delete_media_files, is_path_within
 from backend.source_resolver import SourceResolver, detect_image_mime
 from backend.trash_vault import TrashVault
@@ -44,6 +45,7 @@ class AppState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.account_dir: str = ""
+        self.platform = "qq"
         self.nt_data_dir: str = ""
         self.decrypted_db_dir: str = ""
         self.mapping_json_path: str = ""
@@ -65,6 +67,7 @@ class AppState:
         self.feature_total: int = 0
         self.fav_folders: list[str] = list(DEFAULT_FAV_FOLDERS)
         self.favorites: dict[str, str] = {}
+        self.fav_parents: dict[str, str] = {}
         self.dislikes: set[str] = set()
         self.dismissed: set[str] = set()
         self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
@@ -81,7 +84,21 @@ class AppState:
         merge_thumbs: bool = True,
         is_demo: bool = False,
     ) -> dict[str, Any]:
-        scan_res = scan_qqnt_media(
+        if not account_dir.strip():
+            raise ValueError("请先选择 QQ 或微信账号目录")
+        root = account_root(account_dir)
+        if not wechat_layout(root) and not (root / "nt_qq" / "nt_data").is_dir():
+            matches = detect_accounts(root)
+            if len(matches) != 1:
+                raise ValueError("发现多个账号，请选择其中一个" if matches else "未找到 QQ 或微信账号，请检查目录")
+            root = Path(matches[0]["account_dir"])
+        account_dir = str(root)
+        is_wechat = bool(wechat_layout(root))
+        if is_wechat:
+            decrypted_db_dir = mapping_json_path = ""
+            include_emoji = False
+        scanner = scan_wechat_media if is_wechat else scan_qqnt_media
+        scan_res = scanner(
             account_dir=account_dir,
             include_emoji=include_emoji,
             include_file_media=include_file_media,
@@ -91,23 +108,32 @@ class AppState:
         nt_db_path = nt_data_path.parent / "nt_db"
 
         resolver = SourceResolver(
-            nt_data_dir=nt_data_path,
-            nt_db_dir=nt_db_path if nt_db_path.is_dir() else None,
+            nt_data_dir=None if is_wechat else nt_data_path,
+            nt_db_dir=nt_db_path if not is_wechat and nt_db_path.is_dir() else None,
             decrypted_db_dir=Path(decrypted_db_dir) if decrypted_db_dir else None,
             mapping_json_path=Path(mapping_json_path) if mapping_json_path else None,
         )
         diagnostics = resolver.load()
+        diagnostics["skipped_dat"] = scan_res.get("skipped_dat", 0)
         # Also auto-load user's persisted custom group assignments for this account
         if not is_demo:
             custom_json = self._custom_groups_file(str(Path(account_dir).resolve()))
             if custom_json.is_file():
                 resolver._load_mapping_json(custom_json)
         items = scan_res["items"]
+        for item in items:
+            item["id"] = self._media_id(item["path"])
         groups = resolver.attach_to_items(items)
         months = sorted({it["month"] for it in items}, reverse=True)
 
         with self.lock:
-            self.account_dir = str(Path(account_dir).resolve())
+            if self.account_dir and account_dir != self.account_dir:
+                # A retiring worker must finish writing to its own account cache.
+                self.ai_engine.stop_indexing()
+                self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
+                self.face_engine = LocalArcFaceEngine(model_dir=FACE_MODEL_DIR, data_dir=DATA_DIR)
+            self.account_dir = account_dir
+            self.platform = "wechat" if is_wechat else "qq"
             self.nt_data_dir = scan_res["nt_data_dir"]
             self.decrypted_db_dir = decrypted_db_dir
             self.mapping_json_path = mapping_json_path
@@ -128,17 +154,23 @@ class AppState:
             self.feature_done = 0
             self.feature_total = len(items)
             if not is_demo:
-                self.fav_folders, self.favorites = self._load_favorites_locked()
+                self.fav_folders, self.favorites, self.fav_parents = self._load_favorites_locked()
                 self.dislikes = self._load_dislikes_locked()
                 self.dismissed = self._load_dismissed_locked()
                 self.ai_engine.bind_account(self.account_dir)
             else:
                 self.fav_folders = list(DEFAULT_FAV_FOLDERS)
                 self.favorites = {}
+                self.fav_parents = {}
                 self.dislikes = set()
                 self.dismissed = set()
 
         return self.summary()
+
+    @staticmethod
+    def _media_id(path: str) -> str:
+        # An old tab's selection cannot refer to a different file after switching accounts.
+        return "m_" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
 
     def summary(self, hide_video_thumbs: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -170,6 +202,7 @@ class AppState:
                 month_stats_out = sorted(m_map.values(), key=lambda x: x["month"], reverse=True)
             return {
                 "account_dir": self.account_dir,
+                "platform": self.platform,
                 "nt_data_dir": self.nt_data_dir,
                 "decrypted_db_dir": self.decrypted_db_dir,
                 "mapping_json_path": self.mapping_json_path,
@@ -207,12 +240,16 @@ class AppState:
         page = max(1, int((params.get("page") or ["1"])[0] or 1))
         page_size = min(200, max(10, int((params.get("page_size") or ["60"])[0] or 60)))
 
+        fav_direct = (params.get("fav_direct") or ["0"])[0] == "1"
         min_bytes = int(min_mb * 1024 * 1024)
         if feature_id != "all":
             self.get_feature_groups()
 
         with self.lock:
             group_by_id = self.group_by_id
+            scope = None
+            if only_fav and fav_folder != "all":
+                scope = {fav_folder} if fav_direct else self._fav_scope_locked(fav_folder)
             filtered: list[dict[str, Any]] = []
             for it in self.items:
                 sid = it["source_id"]
@@ -237,7 +274,7 @@ class AppState:
                     item_folder = self.favorites.get(it.get("media_key", ""))
                     if not item_folder:
                         continue
-                    if fav_folder != "all" and item_folder != fav_folder:
+                    if scope is not None and item_folder not in scope:
                         continue
                 if hide_video_thumbs and it.get("media_type") == "video" and not it.get("is_video_file", True):
                     continue
@@ -305,7 +342,7 @@ class AppState:
     ) -> dict[str, Any]:
         with self.lock:
             if not self.nt_data_dir:
-                raise ValueError("尚未扫描任何 QQ 媒体目录")
+                raise ValueError("尚未扫描任何媒体目录")
             target_items: list[dict[str, Any]] = []
             target_paths: list[str] = []
             skipped_fav_count = 0
@@ -519,7 +556,7 @@ class AppState:
     def inspect_junk_caches(self) -> dict[str, Any]:
         """Measure purely disposable QQNT junk folders (nt_data/log and nt_temp)."""
         with self.lock:
-            nt_data = Path(self.nt_data_dir) if self.nt_data_dir else None
+            nt_data = Path(self.nt_data_dir) if self.platform == 'qq' and self.nt_data_dir else None
         if not nt_data or not nt_data.is_dir():
             return {"targets": []}
 
@@ -553,7 +590,7 @@ class AppState:
     def clean_junk_caches(self, keys: list[str], permanent: bool = False) -> dict[str, Any]:
         """Delete files inside verified QQNT junk folders only (nt_data/log, nt_temp)."""
         with self.lock:
-            nt_data = Path(self.nt_data_dir) if self.nt_data_dir else None
+            nt_data = Path(self.nt_data_dir) if self.platform == 'qq' and self.nt_data_dir else None
         if not nt_data or not nt_data.is_dir():
             raise ValueError("尚未扫描 QQNT 目录")
         nt_qq = nt_data.parent
@@ -592,9 +629,10 @@ class AppState:
             include_file_media = self.include_file_media
             merge_thumbs = self.merge_thumbs
             existing_paths = {it["path"] for it in self.items}
-            next_idx = len(self.items) + 1
+            scanner = scan_wechat_media if self.platform == "wechat" else scan_qqnt_media
+            snapshot = self.items
 
-        fresh = scan_qqnt_media(
+        fresh = scanner(
             account_dir=account_dir,
             include_emoji=include_emoji,
             include_file_media=include_file_media,
@@ -603,21 +641,23 @@ class AppState:
         new_items: list[dict[str, Any]] = []
         for it in fresh["items"]:
             if it["path"] not in existing_paths:
-                it["id"] = f"m_inc_{next_idx}"
-                next_idx += 1
+                it["id"] = self._media_id(it["path"])
                 it["source_id"] = "unassigned"
                 new_items.append(it)
 
         ai_started = False
         if new_items:
             with self.lock:
+                if self.items is not snapshot:
+                    return {"added_count": 0, "ai_started": False}
                 self.items = new_items + self.items
                 for it in new_items:
                     self.item_by_id[it["id"]] = it
                 self._recompute_groups_locked()
                 items_ref = list(self.items)
-            if auto_ai_index and self.ai_engine.is_model_ready():
-                st = self.ai_engine.start_indexing(account_dir, items_ref, max_items=0)
+                engine = self.ai_engine
+            if auto_ai_index and engine.is_model_ready():
+                st = engine.start_indexing(account_dir, items_ref, max_items=0)
                 ai_started = bool(st.get("running"))
 
         return {
@@ -630,9 +670,12 @@ class AppState:
         with self.lock:
             if self.feature_groups is not None:
                 return self.feature_groups
+            snapshot = self.items
             items_ref = list(self.items)
         groups = build_feature_groups(items_ref)
         with self.lock:
+            if snapshot is not self.items:
+                return groups
             self.feature_groups = groups
             self.feature_done = len(items_ref)
             self.feature_total = len(items_ref)
@@ -662,16 +705,21 @@ class AppState:
                 self.feature_running = True
                 self.feature_done = 0
                 self.feature_total = len(self.items)
+                account = self.account_dir
                 items_ref = list(self.items)
 
                 def _worker() -> None:
                     def _on_prog(done: int, total: int) -> None:
                         with self.lock:
+                            if account != self.account_dir:
+                                return
                             self.feature_done = done
                             self.feature_total = total
 
                     groups = build_feature_groups(items_ref, progress_cb=_on_prog)
                     with self.lock:
+                        if account != self.account_dir:
+                            return
                         self.feature_groups = groups
                         self.feature_done = len(items_ref)
                         self.feature_total = len(items_ref)
@@ -693,13 +741,13 @@ class AppState:
         safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
         return DATA_DIR / f"favorites_{safe_uin}_{key}.json"
 
-    def _load_favorites_locked(self) -> tuple[list[str], dict[str, str]]:
+    def _load_favorites_locked(self) -> tuple[list[str], dict[str, str], dict[str, str]]:
         folders = list(DEFAULT_FAV_FOLDERS)
         if not self.account_dir:
-            return folders, {}
+            return folders, {}, {}
         fp = self._favorites_file(self.account_dir)
         if not fp.is_file():
-            return folders, {}
+            return folders, {}, {}
         try:
             data = json.loads(fp.read_text(encoding="utf-8"))
             if isinstance(data.get("folders"), list):
@@ -724,9 +772,17 @@ class AppState:
                 for k in data["favorites"]:
                     if k:
                         mapping[str(k).lower()] = "默认收藏"
-            return folders, mapping
+            # Only explicit links define hierarchy. Existing names can contain " / ".
+            parents = {}
+            links = data.get("parents")
+            if isinstance(links, dict):
+                for child, parent in links.items():
+                    if (child in folders and parent in folders
+                            and child.startswith(parent + " / ") and len(child) > len(parent) + 3):
+                        parents[child] = parent
+            return folders, mapping, parents
         except Exception:
-            return folders, {}
+            return folders, {}, {}
 
     def _persist_favorites_locked(self) -> None:
         if self.is_demo or not self.account_dir:
@@ -735,28 +791,57 @@ class AppState:
         fp = self._favorites_file(self.account_dir)
         fp.write_text(
             json.dumps(
-                {"folders": self.fav_folders, "items": self.favorites},
+                {"folders": self.fav_folders, "items": self.favorites, "parents": self.fav_parents},
                 ensure_ascii=False,
                 indent=2,
             ),
             encoding="utf-8",
         )
 
+    def _fav_scope_locked(self, folder: str) -> set[str]:
+        scope = {folder}
+        # Each parent is a strict prefix, so shorter paths always come first.
+        for child in sorted(self.fav_parents, key=len):
+            if self.fav_parents[child] in scope:
+                scope.add(child)
+        return scope
+
     def _compute_fav_folder_stats_locked(self) -> list[dict[str, Any]]:
-        counts: dict[str, int] = {f: 0 for f in self.fav_folders}
-        sizes: dict[str, int] = {f: 0 for f in self.fav_folders}
+        stats = {
+            f: {"name": f, "parent": self.fav_parents.get(f),
+                "count": 0, "direct_count": 0, "total_bytes": 0}
+            for f in self.fav_folders
+        }
         for it in self.items:
             folder = self.favorites.get(it.get("media_key", ""))
-            if folder:
-                if folder not in counts:
-                    counts[folder] = 0
-                    sizes[folder] = 0
-                counts[folder] += 1
-                sizes[folder] += int(it.get("total_size", it.get("size", 0)))
-        return [
-            {"name": f, "count": counts.get(f, 0), "total_bytes": sizes.get(f, 0)}
-            for f in self.fav_folders
-        ]
+            if folder in stats:
+                stats[folder]["direct_count"] += 1
+                stats[folder]["count"] += 1
+                stats[folder]["total_bytes"] += int(it.get("total_size", it.get("size", 0)))
+        for child in sorted(self.fav_parents, key=len, reverse=True):
+            parent = stats[self.fav_parents[child]]
+            parent["count"] += stats[child]["count"]
+            parent["total_bytes"] += stats[child]["total_bytes"]
+        return list(stats.values())
+
+    def save_fav_subfolder(self, parent: str, name: str, item_ids: list[str]) -> dict[str, Any]:
+        name = name.strip()
+        if not name:
+            raise ValueError("子分类名称不能为空")
+        with self.lock:
+            if parent not in self.fav_folders or parent == "all":
+                raise ValueError("请先选择已有收藏夹")
+            child = f"{parent} / {name}"
+            if child in self.fav_folders:
+                raise ValueError("该名称已存在，请换个名称，或勾选本组后收藏到已有分类")
+            # A result may be stale or overlap another face group in the same photo.
+            if not item_ids or any(
+                self.favorites.get(self.item_by_id.get(iid, {}).get("media_key")) != parent
+                for iid in item_ids
+            ):
+                raise ValueError("本组图片的收藏归属已变化，请重新聚类")
+            self.fav_parents[child] = parent
+            return self.set_favorites(item_ids, folder=child)
 
     def set_favorites(
         self,
@@ -892,10 +977,13 @@ class AppState:
             elif action == "delete":
                 if clean == "默认收藏":
                     raise ValueError("不能删除默认收藏夹")
+                if clean in self.fav_parents.values():
+                    raise ValueError("请先处理该收藏夹下的子分类")
+                fallback = self.fav_parents.pop(clean, "默认收藏")
                 self.fav_folders = [f for f in self.fav_folders if f != clean]
                 for mk, f in list(self.favorites.items()):
                     if f == clean:
-                        self.favorites[mk] = "默认收藏"
+                        self.favorites[mk] = fallback
             else:
                 raise ValueError(f"不支持的操作: {action}")
             self._persist_favorites_locked()
@@ -1294,7 +1382,7 @@ def make_handler(state: AppState):
 
             if path == "/api/accounts":
                 custom_base = (qs.get("base") or [""])[0]
-                accounts = detect_qqnt_accounts(custom_base or None)
+                accounts = detect_accounts(custom_base or None)
                 self._send_json({"accounts": accounts})
                 return
 
@@ -1431,7 +1519,8 @@ def make_handler(state: AppState):
                     ]
                     all_favs = set(state.favorites.keys())
                     if fav_folder != "all":
-                        seed_favs = {k for k, f in state.favorites.items() if f == fav_folder}
+                        scope = state._fav_scope_locked(fav_folder)
+                        seed_favs = {k for k, f in state.favorites.items() if f in scope}
                     else:
                         seed_favs = all_favs
                     dislikes = set(state.dislikes)
@@ -1690,6 +1779,20 @@ def make_handler(state: AppState):
                 self._send_json(res)
                 return
 
+            if path == "/api/favorites/subfolder":
+                ids = body.get("item_ids")
+                if not isinstance(ids, list):
+                    self._send_json({"error": "请选择要细分的图片"}, status=400)
+                    return
+                try:
+                    res = state.save_fav_subfolder(
+                        str(body.get("parent") or ""), str(body.get("name") or ""), [str(i) for i in ids]
+                    )
+                    self._send_json(res)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
             if path == "/api/favorites/folders":
                 action = str(body.get("action") or "create")
                 name = str(body.get("name") or "")
@@ -1826,7 +1929,8 @@ def make_handler(state: AppState):
                     root = tk.Tk()
                     root.withdraw()
                     root.attributes("-topmost", True)
-                    selected = filedialog.askdirectory(title="选择包含从 QQ 另存的图片/视频的文件夹")
+                    title = "选择 QQ 或微信数据目录" if body.get("account") else "选择包含图片或视频的文件夹"
+                    selected = filedialog.askdirectory(title=title)
                     root.destroy()
                     self._send_json({"folder_path": selected or ""})
                 except Exception as exc:
@@ -1841,7 +1945,7 @@ def make_handler(state: AppState):
                 with state.lock:
                     items_snapshot = list(state.items)
                 if not items_snapshot:
-                    self._send_json({"error": "请先扫描 QQNT 目录"}, status=400)
+                    self._send_json({"error": "请先扫描媒体目录"}, status=400)
                     return
                 try:
                     res = match_folder_against_items(folder_path, items_snapshot)
@@ -1921,11 +2025,12 @@ def make_handler(state: AppState):
                 max_items = max(0, int(body.get("max_items", 0) or 0))
                 with state.lock:
                     acc_dir = state.account_dir
+                    engine = state.ai_engine
                     items_ref = list(state.items)
                 if not acc_dir or not items_ref:
-                    self._send_json({"error": "请先扫描 QQNT 目录"}, status=400)
+                    self._send_json({"error": "请先扫描媒体目录"}, status=400)
                     return
-                res = state.ai_engine.start_indexing(acc_dir, items_ref, max_items=max_items)
+                res = engine.start_indexing(acc_dir, items_ref, max_items=max_items)
                 self._send_json(res)
                 return
 
