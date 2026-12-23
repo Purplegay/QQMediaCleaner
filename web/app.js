@@ -44,6 +44,9 @@ const state = {
   aiExpandAll: false,
   hideVideoThumbs: false,
   autoIncrementalAi: true,
+  infiniteScroll: true,
+  isLoadingMore: false,
+  hasMorePages: false,
   hoverPreviewSec: 1.2,
   trashExpireDays: 7,
   trashEntries: [],
@@ -181,6 +184,9 @@ function applySavedPrefsToForm(prefs) {
   if (typeof prefs.auto_incremental_ai === "boolean") {
     state.autoIncrementalAi = prefs.auto_incremental_ai;
   }
+  if (typeof prefs.infinite_scroll === "boolean") {
+    state.infiniteScroll = prefs.infinite_scroll;
+  }
   if (typeof prefs.hover_preview_sec === "number" && prefs.hover_preview_sec >= 0) {
     state.hoverPreviewSec = prefs.hover_preview_sec;
   }
@@ -212,6 +218,7 @@ function syncSettingsUI() {
   $("setAiExpandAll").checked = state.aiExpandAll;
   $("setHideVideoThumbs").checked = state.hideVideoThumbs;
   $("setAutoIncrementalAi").checked = state.autoIncrementalAi;
+  $("setInfiniteScroll").checked = state.infiniteScroll;
   $("setHoverPreviewSec").value = String(state.hoverPreviewSec);
   $("setTrashExpireDays").value = String(state.trashExpireDays);
   $("filterHideVideoThumbs").checked = state.hideVideoThumbs;
@@ -1034,7 +1041,7 @@ function renderMonthGroupList(container) {
   });
 }
 
-async function loadItems() {
+async function loadItems(append = false) {
   const qs = new URLSearchParams({
     source_id: state.sidebarMode === "source" ? state.activeSourceId : "all",
     group_type: state.sidebarMode === "source" && state.activeSourceId === "all" ? state.groupType : "all",
@@ -1053,11 +1060,12 @@ async function loadItems() {
   });
 
   const data = await apiGet(`/api/items?${qs.toString()}`);
-  state.currentItems = data.items || [];
+  const incoming = data.items || [];
+  state.currentItems = append ? [...state.currentItems, ...incoming] : incoming;
   state.allFilteredIds = data.all_ids || [];
 
   // Cache item sizes for selection summary
-  state.currentItems.forEach((it) => state.selectedSizes.set(it.id, it.total_size));
+  incoming.forEach((it) => state.selectedSizes.set(it.id, it.total_size));
 
   const activeGroup = (state.summary?.groups || []).find((g) => g.source_id === state.activeSourceId);
   const activeFeat = (state.featureGroups || []).find((f) => f.feature_id === state.activeFeatureId);
@@ -1078,7 +1086,7 @@ async function loadItems() {
   $("activeGroupMeta").textContent = `当前筛选共 ${data.total} 项 · ${formatBytes(data.total_bytes)}`;
 
   renderMediaGrid();
-  renderPagination(data.total, data.page, data.page_size);
+  renderPagination(data.total, data.page, data.page_size, append);
 }
 
 function renderMediaGrid() {
@@ -1328,15 +1336,19 @@ function closeHoverLightbox() {
   box.classList.add("hidden");
 }
 
-function renderPagination(total, page, pageSize) {
+function renderPagination(total, page, pageSize, isAppended = false) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  state.hasMorePages = page < totalPages;
   const el = $("pagination");
   if (totalPages <= 1) {
     el.classList.add("hidden");
     return;
   }
   el.classList.remove("hidden");
-  $("pageInfo").textContent = `第 ${page} / ${totalPages} 页（共 ${total} 项）`;
+  const modeHint = state.infiniteScroll && state.hasMorePages ? " · 下拉自动加载" : "";
+  $("pageInfo").textContent = isAppended
+    ? `已加载至第 ${page} / ${totalPages} 页（共 ${total} 项）${modeHint}`
+    : `第 ${page} / ${totalPages} 页（共 ${total} 项）${modeHint}`;
   $("btnPrevPage").disabled = page <= 1;
   $("btnNextPage").disabled = page >= totalPages;
 }
@@ -1628,10 +1640,12 @@ function switchSidebarMode(mode) {
   }
 }
 
-async function loadSimilarGroups() {
+async function loadSimilarGroups(append = false) {
   const list = $("similarList");
-  $("simMetaInfo").textContent = "正在比对全库视觉向量，请稍候...";
-  list.innerHTML = `<div class="empty-hint">正在使用 CLIP 向量比对全库相似图...</div>`;
+  if (!append) {
+    $("simMetaInfo").textContent = "正在比对全库视觉向量，请稍候...";
+    list.innerHTML = `<div class="empty-hint">正在使用 CLIP 向量比对全库相似图...</div>`;
+  }
   try {
     const qs = new URLSearchParams({
       threshold: state.simThreshold,
@@ -1643,7 +1657,8 @@ async function loadSimilarGroups() {
     });
     const data = await apiGet(`/api/ai/similar?${qs.toString()}`);
     state.simRedundantIds = data.redundant_ids || [];
-    state.simGroups = data.groups || [];
+    const incoming = data.groups || [];
+    state.simGroups = append ? [...state.simGroups, ...incoming] : incoming;
 
     if (data.indexed_count < 2) {
       $("simMetaInfo").textContent = "尚未完成 AI 建库";
@@ -1662,7 +1677,7 @@ async function loadSimilarGroups() {
       `发现 <strong>${data.group_count}</strong> 组相似图 · 默认保留高清，可清理低清副本 <strong>${data.redundant_count}</strong> 张（释放 <strong>${formatBytes(data.redundant_bytes)}</strong>）`;
 
     renderSimilarGroupCards();
-    renderPagination(data.group_count, data.page, data.page_size);
+    renderPagination(data.group_count, data.page, data.page_size, append);
   } catch (err) {
     $("simMetaInfo").textContent = `相似图分析失败：${err.message}`;
   }
@@ -1791,7 +1806,7 @@ function renderSimilarGroupCards() {
   });
 }
 
-async function loadDiscoverFeed() {
+async function loadDiscoverFeed(append = false) {
   const qs = new URLSearchParams({
     fav_folder: state.recFavFolder,
     min_kb: state.recMinKb,
@@ -1801,10 +1816,13 @@ async function loadDiscoverFeed() {
     page_size: "48",
   });
   const grid = $("recMasonryGrid");
-  $("recMetaInfo").textContent = "正在根据你的收藏与不喜欢向量实时匹配...";
+  if (!append) {
+    $("recMetaInfo").textContent = "正在根据你的收藏与不喜欢向量实时匹配...";
+  }
   try {
     const data = await apiGet(`/api/ai/recommend?${qs.toString()}`);
-    state.recItems = data.items || [];
+    const incoming = data.items || [];
+    state.recItems = append ? [...state.recItems, ...incoming] : incoming;
     if (data.total === 0) {
       $("recMetaInfo").textContent = "暂无可推荐内容（请先在「AI 聚拢」完成至少部分图片建库）";
       grid.innerHTML = `<div class="empty-hint">请先点击左侧「AI 聚拢 → 开始 AI 建库」，建库后即可像逛 Ins / 花瓣一样发现你喜欢的图！</div>`;
@@ -1920,9 +1938,31 @@ async function loadDiscoverFeed() {
       });
     });
 
-    renderPagination(data.total, data.page, data.page_size);
+    renderPagination(data.total, data.page, data.page_size, append);
   } catch (err) {
     $("recMetaInfo").textContent = `加载推荐失败：${err.message}`;
+  }
+}
+
+async function triggerLoadNextPageOnScroll() {
+  if (!state.infiniteScroll || !state.hasMorePages || state.isLoadingMore) return;
+  state.isLoadingMore = true;
+  try {
+    if (state.sidebarMode === "ai") {
+      state.page++;
+      await loadAiItems(true);
+    } else if (state.sidebarMode === "discover") {
+      state.recPage++;
+      await loadDiscoverFeed(true);
+    } else if (state.sidebarMode === "similar") {
+      state.simPage++;
+      await loadSimilarGroups(true);
+    } else if (state.sidebarMode !== "session") {
+      state.page++;
+      await loadItems(true);
+    }
+  } finally {
+    state.isLoadingMore = false;
   }
 }
 
@@ -2102,7 +2142,7 @@ function renderAiSidebar(container) {
   });
 }
 
-async function loadAiItems() {
+async function loadAiItems(append = false) {
   const qs = new URLSearchParams({
     preset: state.aiPreset,
     q: state.aiCustomQuery,
@@ -2117,9 +2157,10 @@ async function loadAiItems() {
     page_size: String(state.pageSize),
   });
   const data = await apiGet(`/api/ai/query?${qs.toString()}`);
-  state.currentItems = data.items || [];
+  const incoming = data.items || [];
+  state.currentItems = append ? [...state.currentItems, ...incoming] : incoming;
   state.allFilteredIds = data.all_ids || [];
-  state.currentItems.forEach((it) => state.selectedSizes.set(it.id, it.total_size));
+  incoming.forEach((it) => state.selectedSizes.set(it.id, it.total_size));
 
   $("activeGroupTitle").textContent = `AI 聚拢 · ${data.label}`;
   $("activeGroupMeta").textContent =
@@ -2128,7 +2169,7 @@ async function loadAiItems() {
       : `已建库 ${data.indexed_count} 张中命中 ${data.total} 项 · ${formatBytes(data.total_bytes)}`;
 
   renderMediaGrid();
-  renderPagination(data.total, data.page, data.page_size);
+  renderPagination(data.total, data.page, data.page_size, append);
 }
 
 async function loadSessions() {
@@ -2613,6 +2654,20 @@ function bindEvents() {
     await performDelete(state.simRedundantIds, true);
   });
 
+  // Infinite scroll listeners across all main scrollable views
+  const bindInfiniteScroll = (el) => {
+    if (!el) return;
+    el.addEventListener("scroll", () => {
+      if (!state.infiniteScroll || !state.hasMorePages || state.isLoadingMore) return;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 180) {
+        triggerLoadNextPageOnScroll();
+      }
+    });
+  };
+  bindInfiniteScroll($("mediaGrid"));
+  bindInfiniteScroll($("recMasonryWrap"));
+  bindInfiniteScroll($("similarList"));
+
   // Topbar Discover Feed, My Favorites & Built-in Trash Bin
   $("btnDiscoverFeed").addEventListener("click", () => switchSidebarMode("discover"));
   $("recFavFolder").addEventListener("change", (e) => {
@@ -2689,6 +2744,7 @@ function bindEvents() {
     state.aiExpandAll = $("setAiExpandAll").checked;
     state.hideVideoThumbs = $("setHideVideoThumbs").checked;
     state.autoIncrementalAi = $("setAutoIncrementalAi").checked;
+    state.infiniteScroll = $("setInfiniteScroll").checked;
     state.hoverPreviewSec = Number($("setHoverPreviewSec").value) || 0;
     state.trashExpireDays = Number($("setTrashExpireDays").value) || 0;
     savePrefs({
@@ -2700,6 +2756,7 @@ function bindEvents() {
       ai_expand_all: state.aiExpandAll,
       hide_video_thumbs: state.hideVideoThumbs,
       auto_incremental_ai: state.autoIncrementalAi,
+      infinite_scroll: state.infiniteScroll,
       hover_preview_sec: state.hoverPreviewSec,
       trash_expire_days: state.trashExpireDays,
     });
@@ -2725,6 +2782,7 @@ function bindEvents() {
     state.aiExpandAll = false;
     state.hideVideoThumbs = false;
     state.autoIncrementalAi = true;
+    state.infiniteScroll = true;
     state.hoverPreviewSec = 1.2;
     state.trashExpireDays = 7;
     setupIncrementalWatcher();
