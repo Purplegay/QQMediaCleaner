@@ -160,7 +160,9 @@ class LocalAIClusterEngine:
         # Current account embedding store: media_key -> float16(512,)
         self._account_key = ""
         self._cache_path: Path | None = None
+        self._failed_cache_path: Path | None = None
         self._embeddings: dict[str, np.ndarray] = {}
+        self._failed_keys: set[str] = set()
 
         # Background indexing state
         self._running = False
@@ -212,6 +214,7 @@ class LocalAIClusterEngine:
         uin = Path(account_dir).name
         safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
         cache_path = self.data_dir / f"ai_embeddings_{safe_uin}_{key}.npz"
+        failed_path = self.data_dir / f"ai_failed_{safe_uin}_{key}.json"
 
         with self.lock:
             if self._account_key == key:
@@ -219,7 +222,9 @@ class LocalAIClusterEngine:
             self._stop_flag = True
             self._account_key = key
             self._cache_path = cache_path
+            self._failed_cache_path = failed_path
             self._embeddings = {}
+            self._failed_keys = set()
             if cache_path.is_file():
                 try:
                     npz = np.load(cache_path, allow_pickle=False)
@@ -229,16 +234,29 @@ class LocalAIClusterEngine:
                         self._embeddings[str(k)] = v
                 except Exception:
                     self._embeddings = {}
+            if failed_path.is_file():
+                try:
+                    import json as _json
+
+                    self._failed_keys = set(_json.loads(failed_path.read_text(encoding="utf-8")))
+                except Exception:
+                    self._failed_keys = set()
 
     def _save_cache_locked(self) -> None:
-        if not self._cache_path or not self._embeddings:
-            return
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        keys = np.array(list(self._embeddings.keys()), dtype=str)
-        vecs = np.stack(list(self._embeddings.values()), axis=0).astype(np.float16)
-        tmp_path = self._cache_path.with_suffix(".tmp.npz")
-        np.savez_compressed(tmp_path, keys=keys, embeds=vecs)
-        tmp_path.replace(self._cache_path)
+        if self._cache_path and self._embeddings:
+            keys = np.array(list(self._embeddings.keys()), dtype=str)
+            vecs = np.stack(list(self._embeddings.values()), axis=0).astype(np.float16)
+            tmp_path = self._cache_path.with_suffix(".tmp.npz")
+            np.savez_compressed(tmp_path, keys=keys, embeds=vecs)
+            tmp_path.replace(self._cache_path)
+        if self._failed_cache_path and self._failed_keys:
+            import json as _json
+
+            self._failed_cache_path.write_text(
+                _json.dumps(sorted(self._failed_keys), ensure_ascii=False),
+                encoding="utf-8",
+            )
 
     def encode_texts(self, prompts: list[str]) -> np.ndarray:
         self._ensure_loaded()
@@ -262,23 +280,27 @@ class LocalAIClusterEngine:
             out_vecs.append(self._text_cache[p])
         return np.stack(out_vecs, axis=0)
 
-    def start_indexing(self, account_dir: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+    def start_indexing(
+        self, account_dir: str, items: list[dict[str, Any]], max_items: int = 0
+    ) -> dict[str, Any]:
         self.bind_account(account_dir)
         with self.lock:
             if self._running:
                 return self.status(items)
-            # Only index items that have a readable image path (photo or video thumbnail)
+            # Resume cleanly: skip already embedded or previously unreadable keys
             work_list: list[tuple[str, str]] = []
             seen_keys: set[str] = set()
             for it in items:
                 mk = it.get("media_key", "")
-                if not mk or mk in seen_keys or mk in self._embeddings:
+                if not mk or mk in seen_keys or mk in self._embeddings or mk in self._failed_keys:
                     continue
                 img_path = it.get("thumb_path") or (it.get("path") if it.get("media_type") == "image" else "")
                 if not img_path:
                     continue
                 seen_keys.add(mk)
                 work_list.append((mk, img_path))
+                if max_items > 0 and len(work_list) >= max_items:
+                    break
 
             self._running = True
             self._stop_flag = False
@@ -312,7 +334,7 @@ class LocalAIClusterEngine:
             return
 
         batch_size = 16
-        save_every = 160
+        save_every = 64
         since_save = 0
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -326,10 +348,10 @@ class LocalAIClusterEngine:
 
                 valid_keys: list[str] = []
                 valid_arrs: list[np.ndarray] = []
-                failed_in_batch = 0
+                failed_keys_batch: list[str] = []
                 for (mk, _p), arr in zip(chunk, arrays):
                     if arr is None:
-                        failed_in_batch += 1
+                        failed_keys_batch.append(mk)
                     else:
                         valid_keys.append(mk)
                         valid_arrs.append(arr)
@@ -343,16 +365,20 @@ class LocalAIClusterEngine:
                     with self.lock:
                         for mk, vec in zip(valid_keys, embeds):
                             self._embeddings[mk] = vec
+                        for fmk in failed_keys_batch:
+                            self._failed_keys.add(fmk)
                         self._done += len(chunk)
-                        self._failed += failed_in_batch
-                        since_save += len(valid_keys)
+                        self._failed += len(failed_keys_batch)
+                        since_save += len(chunk)
                         if since_save >= save_every:
                             self._save_cache_locked()
                             since_save = 0
                 else:
                     with self.lock:
+                        for fmk in failed_keys_batch:
+                            self._failed_keys.add(fmk)
                         self._done += len(chunk)
-                        self._failed += failed_in_batch
+                        self._failed += len(failed_keys_batch)
 
         with self.lock:
             self._save_cache_locked()
@@ -381,6 +407,7 @@ class LocalAIClusterEngine:
             elapsed = max(0.01, time.time() - self._started_at) if self._started_at else 0.01
             speed = round(self._done / elapsed, 1) if self._running and self._done > 0 else 0.0
             eta = int((self._total - self._done) / speed) if speed > 0 else 0
+            remaining_unindexed = max(0, total_indexable - indexed_in_current - len(self._failed_keys))
 
         preset_stats = self._compute_preset_counts(items or [], threshold=threshold)
         return {
@@ -395,6 +422,7 @@ class LocalAIClusterEngine:
             "cached_total": len(self._embeddings),
             "indexed_in_current": indexed_in_current,
             "total_indexable": total_indexable,
+            "remaining_unindexed": remaining_unindexed,
             "last_error": self._last_error,
             "presets": preset_stats,
         }

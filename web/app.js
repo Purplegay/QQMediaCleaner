@@ -902,6 +902,7 @@ function renderAiSidebar(container) {
   }
   const total = Math.max(1, st.total_indexable || 0);
   const indexed = st.indexed_in_current || 0;
+  const remaining = st.remaining_unindexed !== undefined ? st.remaining_unindexed : Math.max(0, (st.total_indexable || 0) - indexed);
   const pct = Math.min(100, Math.round((indexed / total) * 100));
   const presets = st.presets || [{ id: "beauty", label: "美女 / 人像写真", count: 0, total_bytes: 0 }];
   const maxPresetBytes = Math.max(1, ...presets.map((p) => p.total_bytes || 0));
@@ -914,17 +915,25 @@ function renderAiSidebar(container) {
       </div>
       <div class="muted">
         已建库：<strong>${indexed}</strong> / ${st.total_indexable || 0} 张（${pct}%）
-        ${st.running ? `<br/>速度：${st.speed} 张/秒 · 预计剩余 ${st.eta_seconds}s` : ""}
+        ${remaining > 0 ? `· 剩余 <strong>${remaining}</strong> 张可续传` : "· 全部就绪 ✓"}
+        ${st.running ? `<br/>本次进度：${st.done}/${st.total} · ${st.speed} 张/秒 · 剩 ${st.eta_seconds}s` : ""}
         ${st.last_error ? `<br/><span style="color:#fca5a5;">${escapeHtml(st.last_error)}</span>` : ""}
       </div>
       <div class="ai-progress-track"><div class="ai-progress-fill" style="width:${pct}%"></div></div>
-      <div style="display:flex;gap:8px;">
-        ${
-          st.running
-            ? `<button class="btn btn-sm btn-danger-soft" id="btnAiStop" style="flex:1;">暂停扫描</button>`
-            : `<button class="btn btn-sm btn-primary" id="btnAiStart" style="flex:1;">${indexed > 0 && indexed < (st.total_indexable || 0) ? "继续 AI 扫描" : indexed >= (st.total_indexable || 1) ? "全部已建库 ✓" : "开始 AI 建库扫描"}</button>`
-        }
-      </div>
+      ${
+        st.running
+          ? `<div style="display:flex;gap:8px;"><button class="btn btn-sm btn-danger-soft" id="btnAiStop" style="flex:1;">暂停并保存断点</button></div>`
+          : remaining > 0
+          ? `<div style="display:flex;gap:6px;">
+              <select id="aiStepSelect" class="select" style="width:112px;padding:5px 6px;font-size:12px;">
+                <option value="500">续扫 500 张</option>
+                <option value="2000">续扫 2000 张</option>
+                <option value="0" selected>全部续扫</option>
+              </select>
+              <button class="btn btn-sm btn-primary" id="btnAiStart" style="flex:1;">${indexed > 0 ? "断点续传建库" : "开始 AI 建库"}</button>
+            </div>`
+          : `<div style="display:flex;gap:8px;"><button class="btn btn-sm btn-secondary" id="btnAiStart" style="flex:1;" disabled>全部已建库 ✓</button></div>`
+      }
     </div>
     ${presets
       .map((p) => {
@@ -947,11 +956,13 @@ function renderAiSidebar(container) {
   `;
 
   const startBtn = $("btnAiStart");
-  if (startBtn) {
+  if (startBtn && !startBtn.disabled) {
     startBtn.onclick = async () => {
       try {
-        showToast("已启动本地 AI 后台建库，可边扫边看聚拢结果...");
-        state.aiStatus = await apiPost("/api/ai/start", {});
+        const stepSel = $("aiStepSelect");
+        const maxItems = stepSel ? Number(stepSel.value) : 0;
+        showToast(maxItems > 0 ? `已启动分步建库（本次最多 ${maxItems} 张），可随时暂停续传...` : "已启动全量断点续传建库...");
+        state.aiStatus = await apiPost("/api/ai/start", { max_items: maxItems });
         await refreshAiStatus(true);
       } catch (err) {
         showToast(`启动失败：${err.message}`);

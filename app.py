@@ -1258,13 +1258,14 @@ def make_handler(state: AppState):
                 return
 
             if path == "/api/ai/start":
+                max_items = max(0, int(body.get("max_items", 0) or 0))
                 with state.lock:
                     acc_dir = state.account_dir
                     items_ref = list(state.items)
                 if not acc_dir or not items_ref:
                     self._send_json({"error": "请先扫描 QQNT 目录"}, status=400)
                     return
-                res = state.ai_engine.start_indexing(acc_dir, items_ref)
+                res = state.ai_engine.start_indexing(acc_dir, items_ref, max_items=max_items)
                 self._send_json(res)
                 return
 
