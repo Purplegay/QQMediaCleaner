@@ -29,7 +29,7 @@ from backend.qqnt_scanner import extract_media_key, scan_qqnt_media
 from backend.safe_cleaner import delete_media_files, is_path_within
 from backend.source_resolver import SourceResolver, detect_image_mime
 from backend.trash_vault import TrashVault
-from backend.recommendations import RecommendationFeed
+from backend.recommendations import RecommendationFeed, sort_media
 
 APP_ROOT = Path(__file__).resolve().parent
 WEB_DIR = APP_ROOT / "web"
@@ -224,7 +224,7 @@ class AppState:
                 "diagnostics": self.diagnostics,
             }
 
-    def query_items(self, params: dict[str, list[str]]) -> dict[str, Any]:
+    def query_items(self, params: dict[str, list[str]], *, unpaged: bool = False) -> dict[str, Any]:
         source_id = (params.get("source_id") or ["all"])[0]
         group_type = (params.get("group_type") or ["all"])[0]
         feature_id = (params.get("feature_id") or ["all"])[0]
@@ -297,20 +297,14 @@ class AppState:
                         continue
                 filtered.append(it)
 
-            if sort_by == "size_desc":
-                filtered.sort(key=lambda x: x["total_size"], reverse=True)
-            elif sort_by == "size_asc":
-                filtered.sort(key=lambda x: x["total_size"])
-            elif sort_by == "time_asc":
-                filtered.sort(key=lambda x: x["mtime"])
-            else:
-                filtered.sort(key=lambda x: x["mtime"], reverse=True)
+            if not unpaged:
+                sort_media(filtered, sort_by)
 
             total = len(filtered)
             total_bytes = sum(x["total_size"] for x in filtered)
             start = (page - 1) * page_size
             page_items = []
-            for it in filtered[start : start + page_size]:
+            for it in (filtered if unpaged else filtered[start : start + page_size]):
                 grp = group_by_id.get(it["source_id"])
                 enriched = dict(it)
                 enriched["has_thumb"] = bool(it.get("thumb_path"))
@@ -1467,7 +1461,13 @@ def make_handler(primary: AppState):
                 return
 
             if path == "/api/items":
-                self._send_json(state.query_items(qs))
+                try:
+                    if qs.get("only_fav") == ["1"] and qs.get("peer"):
+                        self._send_json(feed.favorites(qs))
+                    else:
+                        self._send_json(state.query_items(qs))
+                except (ValueError, OSError) as exc:
+                    self._send_json({"error": str(exc)}, status=400)
                 return
 
             if path == "/api/duplicates":

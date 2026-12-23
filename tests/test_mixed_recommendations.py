@@ -100,6 +100,91 @@ class MixedRecommendationTests(unittest.TestCase):
         self.assertFalse(self.main.dislikes)
         self.assertEqual(self.main.account_dir, str(self.qq))
 
+    def test_separate_scoring_matches_each_account_without_changing_display(self):
+        self.main.set_dislikes([self.q[4]["id"]])
+        companion = AppState()
+        companion.scan(str(self.wx))
+        companion.set_favorites([self.w[5]["id"]], folder="wechat")
+        local = self.api("ai/recommend", min_kb=0)
+        separate = self.mixed(separate=1)
+        self.assertTrue(separate["separate"])
+        self.assertEqual({i["platform"] for i in separate["items"][:2]}, {"qq", "wechat"})
+        stats = {s["platform"]: (s["seed_count"], s["dislike_count"])
+                 for s in separate["sources"].values()}
+        self.assertEqual(stats, {"qq": (1, 1), "wechat": (2, 0)})
+
+        def scores(feed, platform):
+            return [(i["id"], i["rec_score"]) for i in feed["items"] if i["platform"] == platform]
+
+        self.assertEqual(scores(separate, "qq"), scores(local, "qq"))
+        shared = self.mixed(separate=0)
+        self.assertFalse(shared["separate"])
+        self.assertEqual((shared["seed_count"], shared["dislike_count"]), (3, 1))
+        self.assertNotEqual(scores(shared, "qq"), scores(local, "qq"))
+        self.api("scan", {"account_dir": str(self.wx)})
+        self.assertEqual(scores(separate, "wechat"), scores(self.api("ai/recommend", min_kb=0), "wechat"))
+
+    def test_wechat_can_display_saved_qq_emoji_without_recommending_other_emoji(self):
+        folder = self.qq / "nt_qq/nt_data/Emoji"
+        folder.mkdir()
+        for name in ("saved", "other"):
+            (folder / (name + ".png")).write_bytes(Path(self.q[0]["path"]).read_bytes())
+        self.main.scan(str(self.qq), include_emoji=True)
+        saved = next(i for i in self.main.items if i["filename"] == "saved.png")
+        self.main.set_favorites([saved["id"]])
+        self.main.ai_engine._embeddings["other"] = np.array([1.0, 0.0])
+        self.main.ai_engine._save_cache_locked()
+        self.api("scan", {"account_dir": str(self.wx)})
+        favs = self.api("items", only_fav=1, peer=str(self.qq))
+        self.assertIn(saved["id"], favs["all_ids"])
+        for enabled in (0, 1):
+            result = self.api("ai/recommend", peer=str(self.qq), min_kb=0, peer_emoji=enabled)
+            self.assertEqual(any(i["filename"] == "other.png" for i in result["items"]), bool(enabled))
+
+    def test_same_media_in_both_libraries_keeps_two_owners(self):
+        image = self.w[0]
+        copy = self.qq / "nt_qq/nt_data/Pic/Ori" / (image["media_key"] + ".png")
+        copy.write_bytes(Path(image["path"]).read_bytes())
+        self.main.scan(str(self.qq))
+        duplicate = next(i for i in self.main.items if i["path"] == str(copy))
+        self.main.set_favorites([duplicate["id"]], folder="wechat")
+        params = dict(peer=str(self.wx), only_fav=1, fav_folder="wechat")
+        items = self.api("items", **params)["items"]
+        self.assertEqual({it["platform"] for it in items}, {"qq", "wechat"})
+        self.assertEqual({it["media_key"] for it in items}, {image["media_key"]})
+        qq = next(it for it in items if it["platform"] == "qq")
+        self.api("favorite", {"origin": qq["origin"], "item_ids": [qq["id"]], "favorite": False})
+        remaining, = self.api("items", **params)["items"]
+        self.assertEqual(remaining["platform"], "wechat")
+        self.assertTrue(copy.exists())
+
+    def test_merged_favorites_sort_filter_and_edit_in_original_library(self):
+        peer = AppState()
+        peer.scan(str(self.wx))
+        for owner, rows in ((self.main, self.q), (peer, self.w)):
+            owner.set_favorites([rows[i]["id"] for i in range(1, 12)], folder="shared")
+        before = {p: p.read_bytes() for p in self.main.trash_vault.data_dir.glob("favorites_*.json")}
+        self.assertEqual(len(before), 2)
+        params = dict(only_fav=1, peer=str(self.wx), page_size=10, sort="time_asc")
+        first = self.api("items", **params)
+        self.assertEqual(first["total"], 24)
+        self.assertEqual(len(first["sources"]), 2)
+        rows = first["items"] + self.api("items", **params, page=2)["items"] + self.api("items", **params, page=3)["items"]
+        self.assertEqual(len({i["id"] for i in rows}), 24)
+        self.assertEqual([i["mtime"] for i in rows], sorted(i["mtime"] for i in rows))
+        self.assertEqual(self.api("items", **params, fav_folder="shared")["total"], 22)
+        self.assertEqual(self.api("items", **params, media_type="video")["total"], 0)
+        self.assertEqual(self.api("items", only_fav=1)["total"], 12)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        item, = self.api("items", **params, fav_folder="wechat")["items"]
+        self.assertEqual(item["platform"], "wechat")
+        self.assertEqual(self.api("media", id=item["id"], origin=item["origin"], variant="thumb"),
+                         Path(item["path"]).read_bytes())
+        self.api("favorite", {"origin": item["origin"], "item_ids": [item["id"]], "favorite": False})
+        self.assertEqual(self.api("items", **params)["total"], 23)
+        self.assertEqual(self.main.summary()["favorite_count"], 12)
+        self.assertEqual(peer.scan(str(self.wx))["favorite_count"], 11)
+
     def test_owner_routes_preview_favorite_trash_and_rejects_wrong_account(self):
         mixed = self.mixed()
         a, b = [it for it in mixed["items"] if it["platform"] == "wechat"][:2]

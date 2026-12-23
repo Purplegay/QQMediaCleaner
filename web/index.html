@@ -585,6 +585,20 @@
         <button class="icon-btn" id="btnCloseSettings">✕</button>
       </div>
       <div class="modal-body">
+        <div class="settings-section-title">QQ 与微信</div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setFavSeparate" checked />
+          <span>收藏分库显示</span>
+        </label>
+        <div class="form-hint">勾选后只看当前账号。取消勾选后合并显示，收藏仍保存在原账号。</div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setRecSeparate" />
+          <span>猜你喜欢分库打分</span>
+        </label>
+        <div class="form-hint">勾选后各用各的收藏和不喜欢，结果仍混排。取消勾选后两边的偏好一起打分。</div>
+        <label class="form-group hidden" id="peerSetting">配对账号
+          <select class="select" id="setPairedAccount"></select>
+        </label>
         <div class="settings-section-title">清理与防误删</div>
         <label class="checkbox-inline">
           <input type="checkbox" id="setSkipRecycleConfirm" />

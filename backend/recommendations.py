@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import uuid
 from collections import deque
+from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -10,6 +11,11 @@ from .media_accounts import account_root, detect_accounts
 
 if TYPE_CHECKING:
     from app import AppState
+
+
+def sort_media(items, sort_by):
+    field = "total_size" if sort_by in ("size_desc", "size_asc") else "mtime"
+    items.sort(key=lambda item: item[field], reverse=sort_by not in ("time_asc", "size_asc"))
 
 
 class RecommendationFeed:
@@ -28,7 +34,7 @@ class RecommendationFeed:
     def resolve(self, token: str) -> AppState:
         owner = self.origins.get(token)
         if not owner:
-            raise ValueError("推荐来源已切换，请刷新推荐")
+            raise ValueError("来源账号已切换，请刷新列表")
         return owner
 
     def _companion(self, directory: str) -> AppState:
@@ -42,8 +48,10 @@ class RecommendationFeed:
                    for a in detect_accounts(path)):
             raise ValueError("找不到另一平台的账号，请重新检测数据源")
         peer = type(main)()
+        # WeChat always reports include_emoji=False. Saved QQ emoji must still resolve
+        # in the combined favorites view. Candidate filtering uses the QQ preference.
         peer.scan(str(path), merge_thumbs=main.merge_thumbs, include_file_media=main.include_file_media,
-                  include_emoji=main.include_emoji)
+                  include_emoji=main.platform == "wechat")
         if peer.platform == main.platform:
             raise ValueError("混源需要一个 QQ 和一个微信账号")
         if self.peer:
@@ -78,22 +86,71 @@ class RecommendationFeed:
             previous = source
         return mixed
 
-    def _rank(self, accounts, folder, min_kb, seed, hide_thumbs):
+    def _source_info(self, account):
+        return {
+            "platform": account.platform,
+            "account": Path(account.account_dir).name,
+            "primary": account is self.primary,
+            "folders": account._compute_fav_folder_stats_locked(),
+            "favorite_count": len(account.favorites),
+        }
+
+    def favorites(self, qs):
+        # Keep both records even for identical media keys. Each has its own owner.
+        with self.lock:
+            peer = self._companion(qs["peer"][0])
+            sources, items = {}, []
+            for account in (self.primary, peer):
+                token = self._token(account)
+                with account.lock:
+                    sources[token] = self._source_info(account)
+                    found = account.query_items(qs, unpaged=True)
+                for item in found["items"]:
+                    item.update(origin=token, platform=account.platform)
+                    items.append(item)
+            sort_media(items, qs.get("sort", ["time_desc"])[0])
+            page, size = found["page"], found["page_size"]
+            start = (page - 1) * size
+            return {
+                "sources": sources, "total": len(items), "page": page, "page_size": size,
+                "total_bytes": sum(i["total_size"] for i in items),
+                "items": items[start:start + size],
+                "all_ids": [i["id"] for i in items],
+                "origins": {i["id"]: i["origin"] for i in items},
+            }
+
+    def _rank_separately(self, accounts, *args):
+        # Scores are normalized per library. Interleave ranks, never compare percentages.
+        sources, lists = {}, []
+        for account in accounts:
+            info, rows = self._rank([account], *args)
+            token = self._token(account)
+            source = info["sources"][token]
+            source.update(seed_count=info["seed_count"], dislike_count=info["dislike_count"])
+            sources[token] = source
+            lists.append(rows)
+        ranked = [row for pair in zip_longest(*lists) for row in pair if row is not None]
+        seeds = sum(s["seed_count"] for s in sources.values())
+        return {
+            "sources": sources, "total": len(ranked), "seed_count": seeds,
+            "dislike_count": sum(s["dislike_count"] for s in sources.values()),
+            "cold_start": seeds == 0,
+        }, ranked
+
+    def _rank(self, accounts, folder, min_kb, seed, hide_thumbs, peer_emoji):
         candidates = []
         favorites, dislikes, excluded = set(), set(), set()
         sources = {}
         for account in accounts:
             with account.lock:
                 origin = self._token(account)
-                sources[origin] = {
-                    "platform": account.platform,
-                    "account": Path(account.account_dir).name,
-                    "primary": account is self.primary,
-                    "folders": account._compute_fav_folder_stats_locked(),
-                    "count": 0,
-                }
-                candidates.extend(it for it in account.items
-                                  if not hide_thumbs or it.get("media_type") != "video" or it.get("is_video_file", True))
+                sources[origin] = dict(self._source_info(account), count=0)
+                for item in account.items:
+                    if account is self.peer and item.get("category") == "Emoji" and not peer_emoji:
+                        continue
+                    if hide_thumbs and item["media_type"] == "video" and not item.get("is_video_file", True):
+                        continue
+                    candidates.append(item)
                 if folder == "all":
                     favorites.update(account.favorites)
                 else:
@@ -102,7 +159,7 @@ class RecommendationFeed:
                 dislikes.update(account.dislikes)
                 excluded.update(account.favorites)
                 excluded.update(account.dismissed)
-        result = self.primary.ai_engine.recommend(
+        result = accounts[0].ai_engine.recommend(
             items=candidates, fav_keys=favorites, dislike_keys=dislikes, exclude_keys=excluded,
             min_kb=min_kb, seed=seed, page_size=max(1, len(candidates)), rank_only=True,
             companion=accounts[1].ai_engine if len(accounts) > 1 else None,
@@ -133,9 +190,12 @@ class RecommendationFeed:
                 accounts = [self.primary]
                 if param("peer"):
                     accounts.append(self._companion(param("peer")))
-                info, ranked = self._rank(accounts, param("fav_folder", "all"),
-                                          float(param("min_kb", "100")), max(0, int(param("seed", "0"))),
-                                          param("hide_video_thumbs", "1") == "1")
+                separate = param("separate", "0") == "1"
+                rank = self._rank_separately if separate else self._rank
+                info, ranked = rank(accounts, param("fav_folder", "all"),
+                                    float(param("min_kb", "100")), max(0, int(param("seed", "0"))),
+                                    param("hide_video_thumbs", "1") == "1", param("peer_emoji") == "1")
+                info["separate"] = separate
                 # Freeze ID order for scrolling even if feedback changes between pages.
                 snapshot = uuid.uuid4().hex
                 if len(self.snapshots) >= 4:

@@ -17,6 +17,12 @@ const state = {
   favDirect: false,
   targetFavFolder: "默认收藏",
   favFolders: [],
+  favSeparate: true,
+  recSeparate: false,
+  favCurrentOnly: false,
+  favCount: 0,
+  favSources: {},
+  favOwners: new Map(),
   itemSearch: "",
   page: 1,
   pageSize: 60,
@@ -155,6 +161,8 @@ function savePrefs(patch) {
 }
 
 function applySavedPrefsToForm(prefs) {
+  state.favSeparate = prefs.fav_separate !== false;
+  state.recSeparate = prefs.rec_separate === true;
   if (prefs.account_dir) $("cfgAccountDir").value = prefs.account_dir;
   if (prefs.decrypted_db_dir !== undefined) $("cfgDecryptedDbDir").value = prefs.decrypted_db_dir;
   if (prefs.mapping_json_path !== undefined) $("cfgMappingJson").value = prefs.mapping_json_path;
@@ -270,6 +278,13 @@ function applySavedPrefsToForm(prefs) {
 }
 
 function syncSettingsUI() {
+  $("setFavSeparate").checked = state.favSeparate;
+  $("setRecSeparate").checked = state.recSeparate;
+  const peers = otherAccounts();
+  $("peerSetting").classList.toggle("hidden", peers.length < 2);
+  $("setPairedAccount").replaceChildren(new Option("请选择要配对的账号", ""),
+    ...peers.map(a => new Option(recLabel(a) + " · " + a.uin, a.account_dir)));
+  $("setPairedAccount").value = pairedAccount()?.account_dir || "";
   $("chkSkipRecycleConfirm").checked = state.skipRecycleConfirm;
   $("setSkipRecycleConfirm").checked = state.skipRecycleConfirm;
   $("chkDislikeOnRecycle").checked = state.dislikeOnRecycle;
@@ -557,14 +572,72 @@ function syncSourceTabVisibility(summary) {
   }
 }
 
-function updateFavoriteBadge(count, folders = null) {
-  const btn = $("btnMyFavorites");
-  if (btn) {
-    btn.textContent = `★ 收藏 (${count || 0})`;
+function otherAccounts() {
+  const main = state.summary;
+  return main && !main.is_demo ? state.accounts.filter(a => a.platform !== main.platform) : [];
+}
+
+function pairedAccount() {
+  const peers = otherAccounts();
+  if (peers.length === 1) return peers[0];
+  const prefs = loadSavedPrefs();
+  return peers.find(a => a.account_dir === prefs["rec_peer_" + a.platform]);
+}
+
+function mergedFavorites() {
+  return state.onlyFav && !state.favSeparate && !state.favCurrentOnly && Boolean(pairedAccount());
+}
+
+function originFolders(item) {
+  return isCompanion(item)
+    ? (state.favSources[item.origin] || state.recSources[item.origin])?.folders || []
+    : state.favFolders;
+}
+
+function visibleFolders() {
+  if (!mergedFavorites()) return state.favFolders;
+  const peer = Object.values(state.favSources).find(s => !s.primary);
+  if (!peer) return state.favFolders;
+  const folders = new Map();
+  for (const f of [...state.favFolders, ...peer.folders]) {
+    const existing = folders.get(f.name);
+    if (existing) {
+      existing.count += f.count;
+      existing.direct_count += f.direct_count;
+      existing.total_bytes += f.total_bytes;
+      if (existing.parent !== f.parent) existing.parent = null;
+    } else {
+      folders.set(f.name, {...f});
+    }
   }
+  return [...folders.values()];
+}
+
+function refreshFavoriteButton() {
+  const peer = !state.favSeparate && pairedAccount();
+  const other = Object.values(state.favSources).find(s => !s.primary);
+  const total = state.favCount + (peer ? other?.favorite_count || 0 : 0);
+  const count = peer && !other ? "" : ` (${total})`;
+  $("btnMyFavorites").textContent = (peer ? "★ 合并收藏" : "★ 收藏") + count;
+}
+
+function ownerGroups(ids) {
+  const groups = new Map();
+  for (const id of ids) {
+    const owner = state.favOwners.get(id);
+    const key = owner?.origin;
+    if (!groups.has(key)) groups.set(key, [owner, []]);
+    groups.get(key)[1].push(id);
+  }
+  return [...groups.values()];
+}
+
+function updateFavoriteBadge(count, folders = null) {
+  state.favCount = count || 0;
+  refreshFavoriteButton();
   if (Array.isArray(folders)) {
     state.favFolders = folders;
-    if (!folders.some(f => f.name === state.activeFavFolder)) {
+    if (!visibleFolders().some(f => f.name === state.activeFavFolder)) {
       state.activeFavFolder = "all";
       state.favDirect = false;
     }
@@ -598,12 +671,12 @@ function syncFavFolderSelects() {
   }
 }
 
-function favPath(name) {
+function favPath(name, folders = visibleFolders()) {
   const path = [];
-  let folder = state.favFolders.find(f => f.name === name);
+  let folder = folders.find(f => f.name === name);
   while (folder) {
     path.unshift(folder);
-    folder = folder.parent && state.favFolders.find(f => f.name === folder.parent);
+    folder = folder.parent && folders.find(f => f.name === folder.parent);
   }
   return path;
 }
@@ -617,13 +690,15 @@ function renderFavFolderBar() {
   bar.classList.toggle("hidden", !showBar);
   if (!showBar) return;
 
-  const roots = state.favFolders.filter(f => !f.parent);
-  const totalFav = roots.reduce((acc, f) => acc + (f.count || 0), 0);
-  const path = favPath(state.activeFavFolder);
+  const folders = visibleFolders();
+  const merged = mergedFavorites();
+  const roots = folders.filter(f => !f.parent);
+  const totalFav = folders.reduce((acc, f) => acc + (f.direct_count ?? f.count ?? 0), 0);
+  const path = favPath(state.activeFavFolder, folders);
   const parents = new Set(state.favFolders.map(f => f.parent));
   const chip = (f) => {
     const label = f.parent ? f.name.slice(f.parent.length + 3) : f.name;
-    const canDelete = f.name !== "默认收藏" && !parents.has(f.name);
+    const canDelete = !merged && f.name !== "默认收藏" && !parents.has(f.name);
     return `
       <button type="button" class="fav-chip ${path.includes(f) ? "active" : ""}" data-fav-folder="${escapeHtml(f.name)}">
         <span>${escapeHtml(label)} (${f.count || 0})</span>
@@ -633,11 +708,16 @@ function renderFavFolderBar() {
   const chips = [
     `<button type="button" class="fav-chip ${state.activeFavFolder === "all" ? "active" : ""}" data-fav-folder="all">全部收藏 (${totalFav})</button>`,
     ...roots.map(chip),
+  ];
+  if (!state.favSeparate && pairedAccount()) {
+    chips.unshift(`<button class="fav-chip" id="btnFavScope">${merged ? "管理当前" + recLabel(state.summary) + "收藏夹" : "返回合并收藏"}</button>`);
+  }
+  if (!merged) chips.push(
     `<button type="button" class="fav-chip" id="btnNewFavFolder" style="border-style:dashed;">＋ 新建收藏夹</button>`,
     `<button type="button" class="fav-chip" id="btnAutoClassifyFav" style="background:linear-gradient(135deg,#ec4899,#8b5cf6);border-color:transparent;color:#fff;font-weight:600;">✨ AI 一键智能分类</button>`,
-  ];
+  );
   for (const parent of path) {
-    const children = state.favFolders.filter(f => f.parent === parent.name);
+    const children = folders.filter(f => f.parent === parent.name);
     const current = parent.name === state.activeFavFolder;
     const key = escapeHtml(parent.name);
     chips.push(`<div class="fav-subrow">
@@ -646,17 +726,21 @@ function renderFavFolderBar() {
         <button class="fav-chip ${current && !state.favDirect ? "active" : ""}" data-fav-folder="${key}">全部 (${parent.count})</button>
         <button class="fav-chip ${current && state.favDirect ? "active" : ""}" data-fav-folder="${key}" data-direct="1">未细分 (${parent.direct_count})</button>
         ${children.map(chip).join("")}` : ""}
-      ${current ? `<button class="fav-chip fav-cluster" id="btnFavSubClusters" title="用已有子分类比对本层新图，原图保持原位">ArcFace 继续细分</button>` : ""}
+      ${current && !merged ? `<button class="fav-chip fav-cluster" id="btnFavSubClusters" title="用已有子分类比对本层新图，原图保持原位">ArcFace 继续细分</button>` : ""}
     </div>`);
   }
   bar.innerHTML = chips.join("");
+  $("btnFavScope")?.addEventListener("click", () => {
+    state.favCurrentOnly = merged;
+    openMyFavoritesView(true);
+  });
 
   bar.querySelectorAll("[data-fav-folder]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       if (e.target.dataset.delFavFolder) return;
       state.activeFavFolder = btn.dataset.favFolder;
       state.favDirect = btn.dataset.direct === "1";
-      if (state.activeFavFolder !== "all") {
+      if (state.favFolders.some(f => f.name === state.activeFavFolder)) {
         state.targetFavFolder = state.activeFavFolder;
         syncFavFolderSelects();
       }
@@ -935,7 +1019,10 @@ async function loadFavSubClusters() {
   }
 }
 
-function openMyFavoritesView() {
+function openMyFavoritesView(keepScope = false) {
+  if (!keepScope) state.favCurrentOnly = false;
+  state.groupType = "all";
+  $("groupTypeTabs").querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.type === "all"));
   // Switch to normal media grid with clean filters showing ALL favorited items
   state.onlyFav = true;
   state.activeFavFolder = "all";
@@ -1171,7 +1258,7 @@ function renderThumbMedia(item) {
     const oriUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}${recOrigin(item)}&variant=ori`;
     return `<video src="${oriUrl}" preload="auto" muted playsinline onloadedmetadata="if(this.duration>0.1)this.currentTime=0.1" onseeked="this.pause()"></video>`;
   }
-  const thumbUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}&variant=thumb`;
+  const thumbUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}${recOrigin(item)}&variant=thumb`;
   return `<img src="${thumbUrl}" alt="${escapeHtml(item.filename || "")}" loading="lazy" />`;
 }
 
@@ -1194,7 +1281,7 @@ function renderGroupList() {
     container.innerHTML = `
       <div class="empty-hint" style="text-align:left;line-height:1.7;">
         <strong style="color:#f1f5f9;">✨ 猜你喜欢（品味瀑布流）</strong><br/>
-        混源时两边的收藏和不喜欢共同影响排序。蓝色 QQ、绿色微信标明来源，操作保存在原账号。<br/>
+        ${state.recSeparate ? "分库打分，两边各用自己的收藏和不喜欢，再混排展示。" : "混源时，两边的收藏和不喜欢共同影响排序。"}蓝色 QQ、绿色微信标明来源，操作保存在原账号。<br/>
         • <span style="color:#fbbf24;font-weight:700;">★ 收藏</span>：喜欢就收进收藏夹，越用越懂你<br/>
         • <span style="color:#94a3b8;font-weight:700;">⏭ 跳过</span>：中立略过，不影响品味权重<br/>
         • <span style="color:#fca5a5;font-weight:700;">👎 不喜欢</span>：降低此类画风权重
@@ -1584,8 +1671,40 @@ async function loadItems(append = false) {
     page_size: String(state.pageSize),
   });
 
-  const data = await apiGet(`/api/items?${qs.toString()}`);
+  const merged = mergedFavorites();
+  if (merged) qs.set("peer", pairedAccount().account_dir);
+  let data;
+  try {
+    data = await apiGet(`/api/items?${qs.toString()}`);
+    if (merged && !data.sources) throw new Error("请重启清理器以启用合并收藏");
+  } catch (err) {
+    if (request === gridRequest) {
+      if (!append) {
+        state.currentItems = [];
+        state.allFilteredIds = [];
+        $("mediaGrid").textContent = err.message;
+        $("activeGroupMeta").textContent = "";
+        $("pagination").classList.add("hidden");
+        state.hasMorePages = false;
+      }
+      showToast("读取列表失败：" + err.message);
+    }
+    return;
+  }
   if (request !== gridRequest) return;
+  for (const id of state.favOwners.keys()) {
+    if (!state.selectedIds.has(id)) state.favOwners.delete(id);
+  }
+  if (data.sources) {
+    state.favSources = data.sources;
+    const owners = {};
+    for (const [origin, source] of Object.entries(data.sources)) {
+      owners[origin] = { origin, platform: source.platform };
+    }
+    for (const [id, token] of Object.entries(data.origins)) state.favOwners.set(id, owners[token]);
+    refreshFavoriteButton();
+    if (!append) renderFavFolderBar();
+  }
   const incoming = data.items || [];
   state.currentItems = append ? [...state.currentItems, ...incoming] : incoming;
   state.allFilteredIds = data.all_ids || [];
@@ -1596,10 +1715,8 @@ async function loadItems(append = false) {
   const activeGroup = (state.summary?.groups || []).find((g) => g.source_id === state.activeSourceId);
   const activeFeat = (state.featureGroups || []).find((f) => f.feature_id === state.activeFeatureId);
   if (state.onlyFav) {
-    $("activeGroupTitle").textContent =
-      state.activeFavFolder === "all"
-        ? "★ 我的收藏 · 全部（受防误删保护）"
-        : `★ 收藏夹：${state.activeFavFolder}${state.favDirect ? " · 未细分" : ""}`;
+    const title = merged ? "QQ + 微信合并收藏" : recLabel(state.summary) + " 收藏";
+    $("activeGroupTitle").textContent = `★ ${title} · ${state.activeFavFolder === "all" ? "全部" : state.activeFavFolder}${state.favDirect ? " · 未细分" : ""}`;
   } else if (state.sidebarMode === "feature") {
     $("activeGroupTitle").textContent = activeFeat ? activeFeat.label : "全部智能特征";
   } else if (state.sidebarMode === "month") {
@@ -1659,7 +1776,8 @@ function renderMediaGrid() {
           </div>
           <div class="media-card-body">
             <div class="media-source-row" title="${escapeHtml(srcLabel)}">
-              <img class="mini-avatar" src="/api/avatar?source_id=${encodeURIComponent(it.source_id)}" alt="" loading="lazy" />
+              ${it.origin ? `<span class="pin-source ${it.platform}">${recLabel(it)}</span>` :
+                `<img class="mini-avatar" src="/api/avatar?source_id=${encodeURIComponent(it.source_id)}" alt="" loading="lazy" />`}
               <span class="media-source-name">${escapeHtml(srcLabel)}</span>
             </div>
             <div class="media-meta-row">
@@ -1795,7 +1913,7 @@ function openHoverLightbox(item, thumbBox = null, cardEl = null) {
     overlay.style.width = `${rect.width}px`;
     overlay.style.height = `${rect.height}px`;
     overlay.innerHTML = `
-      <label class="media-check ${isCompanion(item) ? "hidden" : ""}" title="标记选中">
+      <label class="media-check ${isCompanion(item) && state.sidebarMode === "discover" ? "hidden" : ""}" title="标记选中">
         <input type="checkbox" id="hoverOrigChk" ${isSel ? "checked" : ""} />
       </label>
       <button type="button" class="media-fav-btn ${item.is_favorite ? "active" : ""}" id="hoverOrigFav" title="${item.is_favorite ? "取消收藏" : "加入收藏"}">${item.is_favorite ? "★" : "☆"}</button>
@@ -2076,7 +2194,7 @@ function openPreview(item, listContext = null) {
     setupPreviewImageZoom($("previewZoomImg"));
   }
 
-  const folders = isCompanion(item) ? state.recSources[item.origin]?.folders || [] : state.favFolders;
+  const folders = originFolders(item);
   const target = item.fav_folder || (item.origin ? recTarget(item) : state.targetFavFolder);
   const meta = $("previewMeta");
   meta.innerHTML = `
@@ -2240,6 +2358,19 @@ function updateGridCardFavoriteInPlace(itemIds, favorite, res) {
 
 async function toggleFavorite(itemIds, favorite, folder = null, item = null) {
   if (!itemIds.length) return null;
+  if (!item && itemIds.some(id => state.favOwners.has(id))) {
+    const groups = ownerGroups(itemIds);
+    if (favorite && folder && groups.some(([owner]) => !originFolders(owner).some(f => f.name === folder))) {
+      showToast("部分账号没有此收藏夹，请选共有的收藏夹或按账号操作");
+      return null;
+    }
+    let result = null;
+    for (const [owner, ids] of groups) {
+      result = await toggleFavorite(ids, favorite, folder, owner);
+      if (!result) return null;
+    }
+    return result;
+  }
   const isManualFolder = Boolean(folder);
   const targetFolder = folder || state.targetFavFolder || "默认收藏";
   const shouldAutoClassify = Boolean(favorite && state.autoClassifyOnFav && !isManualFolder);
@@ -2252,8 +2383,15 @@ async function toggleFavorite(itemIds, favorite, folder = null, item = null) {
       origin: item?.origin,
     });
     if (isCompanion(item)) {
-      const source = state.recSources[item.origin];
-      if (source) source.folders = res.fav_folders;
+      for (const sources of [state.recSources, state.favSources]) {
+        const source = sources[item.origin];
+        if (source) {
+          source.folders = res.fav_folders;
+          source.favorite_count = res.favorite_count;
+        }
+      }
+      refreshFavoriteButton();
+      renderFavFolderBar();
       syncFavFolderSelects();
     } else {
       updateFavoriteBadge(res.favorite_count, res.fav_folders);
@@ -2292,6 +2430,12 @@ async function toggleFavorite(itemIds, favorite, folder = null, item = null) {
 
 async function performDelete(ids, permanent, item = null) {
   if (!ids.length) return;
+  if (!item && ids.some(id => state.favOwners.has(id))) {
+    for (const [owner, batch] of ownerGroups(ids)) {
+      await performDelete(batch, permanent, owner);
+    }
+    return;
+  }
   const dislike = !permanent && state.dislikeOnRecycle;
   const needConfirm = permanent || !state.skipRecycleConfirm;
   if (needConfirm) {
@@ -2315,7 +2459,11 @@ async function performDelete(ids, permanent, item = null) {
       res.deleted_paths.includes(state.currentItems.find(it => it.id === id)?.path)
     );
     ids.forEach((id) => state.selectedIds.delete(id));
-    if (!isCompanion(item)) applySummary(res.state, {
+    if (isCompanion(item)) {
+      const source = state.favSources[item.origin];
+      if (source) source.folders = res.state.fav_folders;
+      renderFavFolderBar();
+    } else applySummary(res.state, {
       skipSidebarRender: state.sidebarMode === "ai" || state.sidebarMode === "similar" || state.sidebarMode === "discover",
     });
     if (state.sidebarMode === "ai") {
@@ -2615,7 +2763,7 @@ function isCompanion(item) {
 
 function recTarget(item) {
   const folder = state.recFavFolder !== "all" ? state.recFavFolder : state.targetFavFolder;
-  const folders = isCompanion(item) ? state.recSources[item.origin]?.folders : state.favFolders;
+  const folders = originFolders(item);
   return folders?.some(f => f.name === folder) ? folder : "默认收藏";
 }
 
@@ -2633,7 +2781,7 @@ function recFolders() {
 function setupRecSource() {
   const select = $("recSource");
   const main = state.summary;
-  const peers = main && !main.is_demo ? state.accounts.filter(a => a.platform !== main.platform) : [];
+  const peers = otherAccounts();
   select.replaceChildren(new Option(main ? "仅当前" + recLabel(main) : "仅当前账号", ""));
   const prefs = loadSavedPrefs();
   for (const acc of peers) {
@@ -2641,7 +2789,7 @@ function setupRecSource() {
     select.add(new Option("QQ + 微信混源" + suffix, acc.account_dir));
   }
   if (peers.length && prefs.rec_mixed !== false) {
-    const peer = peers.length === 1 ? peers[0] : peers.find(a => a.account_dir === prefs["rec_peer_" + a.platform]);
+    const peer = pairedAccount();
     if (peer) select.value = peer.account_dir;
   }
   select.disabled = !peers.length;
@@ -2797,12 +2945,16 @@ async function loadDiscoverFeed(append = false, navigate = false) {
     } else {
       const peer = $("recSource").value;
       const qs = new URLSearchParams({
+        separate: state.recSeparate ? "1" : "0",
         fav_folder: state.recFavFolder, min_kb: state.recMinKb, seed: String(state.recSeed),
         hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
         page: String(state.recPage), page_size: "48",
       });
       if (navigate && state.recSnapshot) qs.set("snapshot", state.recSnapshot);
-      else if (peer) qs.set("peer", peer);
+      else if (peer) {
+        qs.set("peer", peer);
+        if (loadSavedPrefs().include_emoji) qs.set("peer_emoji", "1");
+      }
       state.hasMorePages = false;
       state.recPending = null;
       state.recSnapshot = "";
@@ -2816,6 +2968,10 @@ async function loadDiscoverFeed(append = false, navigate = false) {
       if (!data.sources) throw new Error("请重启清理器以启用新版推荐");
       state.recSnapshot = data.snapshot;
       state.recSources = data.sources;
+      if (peer) {
+        state.favSources = data.sources;
+        refreshFavoriteButton();
+      }
       state.recTotal = data.total;
       state.recReservePage = data.page;
       state.recPages = Math.ceil(data.total / 48);
@@ -2825,7 +2981,10 @@ async function loadDiscoverFeed(append = false, navigate = false) {
       renderGroupList();
       const counts = Object.values(data.sources).map(s => recLabel(s) + " " + s.count).join(" · ");
       const reason = data.cold_start ? "暂无已建库的收藏" : `${data.seed_count} 项收藏`;
-      $("recMetaInfo").textContent = `${counts} ｜ ${reason} · ${data.dislike_count} 项不喜欢`;
+      $("recMetaInfo").textContent = data.separate
+        ? "分库打分 ｜ " + Object.values(data.sources).map(s =>
+            `${recLabel(s)} ${s.count}（${s.seed_count} 收藏 · ${s.dislike_count} 不喜欢）`).join(" · ")
+        : `${peer ? "共同打分 ｜ " : ""}${counts} ｜ ${reason} · ${data.dislike_count} 项不喜欢`;
       if (!data.total) {
         grid.innerHTML = '<div class="empty-hint">没有符合条件的推荐。可放宽大小筛选，或到各账号的「AI 聚拢」建库。</div>';
       }
@@ -3383,6 +3542,7 @@ function bindEvents() {
   });
   $("filterOnlyFav").addEventListener("change", (e) => {
     state.onlyFav = e.target.checked;
+    state.favCurrentOnly = false;
     if (!state.onlyFav) {
       state.activeFavFolder = "all";
       state.favDirect = false;
@@ -3778,8 +3938,10 @@ function bindEvents() {
   $("btnDiscoverFeed").addEventListener("click", () => switchSidebarMode("discover"));
   $("recSource").addEventListener("change", (e) => {
     const peer = state.accounts.find(a => a.account_dir === e.target.value);
+    if (peer && peer.account_dir !== pairedAccount()?.account_dir) state.favSources = {};
     savePrefs({ rec_mixed: Boolean(peer), rec_fav_folder: "all",
       ...(peer ? { ["rec_peer_" + peer.platform]: peer.account_dir } : {}) });
+    refreshFavoriteButton();
     state.recFavFolder = "all";
     state.recPage = 1;
     state.recSources = {};
@@ -3829,7 +3991,7 @@ function bindEvents() {
       showToast(err.message);
     }
   });
-  $("btnMyFavorites").addEventListener("click", openMyFavoritesView);
+  $("btnMyFavorites").addEventListener("click", () => openMyFavoritesView());
   $("btnTrashBin").addEventListener("click", openTrashModal);
   $("btnCloseTrash").addEventListener("click", () => $("trashModal").classList.add("hidden"));
   $("btnTrashRestoreAll").addEventListener("click", () => {
@@ -3858,9 +4020,24 @@ function bindEvents() {
   $("btnSettings").addEventListener("click", () => {
     syncSettingsUI();
     $("settingsModal").classList.remove("hidden");
+    $("settingsModal").querySelector(".modal-body").scrollTop = 0;
   });
   $("btnCloseSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
   $("btnSaveSettings").addEventListener("click", () => {
+    const peer = otherAccounts().find(a => a.account_dir === $("setPairedAccount").value);
+    const peerChanged = peer?.account_dir !== pairedAccount()?.account_dir;
+    const scoringChanged = state.recSeparate !== $("setRecSeparate").checked;
+    if (otherAccounts().length > 1 && !peer && (!$("setFavSeparate").checked || scoringChanged || peerChanged)) {
+      showToast("请先选择要配对的账号");
+      return;
+    }
+    if (peerChanged || state.favSeparate !== $("setFavSeparate").checked) {
+      state.activeFavFolder = "all";
+      state.favDirect = state.favCurrentOnly = false;
+      state.favSources = {};
+    }
+    state.favSeparate = $("setFavSeparate").checked;
+    state.recSeparate = $("setRecSeparate").checked;
     state.skipRecycleConfirm = $("setSkipRecycleConfirm").checked;
     state.dislikeOnRecycle = $("setDislikeOnRecycle").checked;
     state.skipFavoritesOnDelete = $("setSkipFavorites").checked;
@@ -3875,6 +4052,10 @@ function bindEvents() {
     state.hoverPreviewSec = Number($("setHoverPreviewSec").value) || 0;
     state.trashExpireDays = Number($("setTrashExpireDays").value) || 0;
     savePrefs({
+      fav_separate: state.favSeparate,
+      rec_separate: state.recSeparate,
+      ...(peer ? { ["rec_peer_" + peer.platform]: peer.account_dir } : {}),
+      ...(peerChanged || scoringChanged ? { rec_mixed: true } : {}),
       skip_recycle_confirm: state.skipRecycleConfirm,
       dislike_on_recycle: state.dislikeOnRecycle,
       skip_favorites_on_delete: state.skipFavoritesOnDelete,
@@ -3893,17 +4074,29 @@ function bindEvents() {
     setupIncrementalWatcher();
     $("settingsModal").classList.add("hidden");
     showToast("设置已保存并立即生效");
-    if (state.sidebarMode === "ai") {
+    refreshLibraryViews();
+  });
+  function refreshLibraryViews() {
+    refreshFavoriteButton();
+    renderFavFolderBar();
+    state.page = 1;
+    if (state.sidebarMode === "discover") {
+      switchSidebarMode("discover");
+    } else if (state.sidebarMode === "ai") {
       refreshAiStatus(true);
     } else if (state.sidebarMode === "session") {
       loadSessions();
     } else {
       loadItems();
     }
-  });
+  }
   $("btnResetPrefs").addEventListener("click", () => {
     if (!window.confirm("确定要恢复所有界面和扫描设置为默认值吗？（不会删除你的收藏和归类）")) return;
     localStorage.removeItem(CONFIG_STORAGE_KEY);
+    state.favSeparate = true;
+    state.recSeparate = state.favCurrentOnly = state.favDirect = false;
+    state.activeFavFolder = state.recFavFolder = "all";
+    state.favSources = {};
     state.skipRecycleConfirm = false;
     state.dislikeOnRecycle = true;
     state.skipFavoritesOnDelete = true;
@@ -3918,6 +4111,7 @@ function bindEvents() {
     setupIncrementalWatcher();
     $("chkIncludeThumbs").checked = true;
     syncSettingsUI();
+    refreshLibraryViews();
     showToast("已恢复默认设置");
   });
 
