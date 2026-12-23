@@ -255,16 +255,16 @@ class TestQQMediaCleaner(unittest.TestCase):
             fav_target = state.items[0]
             fav_req = urllib.request.Request(
                 f"{base}/api/favorite",
-                data=json.dumps({"item_ids": [fav_target["id"]], "favorite": True, "folder": "美女写真"}).encode("utf-8"),
+                data=json.dumps({"item_ids": [fav_target["id"]], "favorite": True, "folder": "人像写真"}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(fav_req) as resp:
                 fav_res = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(fav_res["favorite_count"], 1)
-            self.assertEqual(fav_res["folder"], "美女写真")
+            self.assertEqual(fav_res["folder"], "人像写真")
 
-            with urllib.request.urlopen(f"{base}/api/items?only_fav=1&fav_folder=%E7%BE%8E%E5%A5%B3%E5%86%99%E7%9C%9F") as resp:
+            with urllib.request.urlopen(f"{base}/api/items?only_fav=1&fav_folder=%E4%BA%BA%E5%83%8F%E5%86%99%E7%9C%9F") as resp:
                 only_fav_res = json.loads(resp.read().decode("utf-8"))
             self.assertGreaterEqual(only_fav_res["total"], 1)
 

@@ -35,7 +35,7 @@ DATA_DIR = APP_ROOT / "data"
 MODEL_DIR = APP_ROOT / "models" / "clip-vit-base-patch32"
 
 
-DEFAULT_FAV_FOLDERS = ["默认收藏", "美女写真", "二次元壁纸", "表情包", "重要资料"]
+DEFAULT_FAV_FOLDERS = ["默认收藏", "人像写真", "二次元壁纸", "表情包", "重要资料"]
 
 
 class AppState:
@@ -676,6 +676,8 @@ class AppState:
             if isinstance(data.get("folders"), list):
                 for fn in data["folders"]:
                     s = str(fn).strip()
+                    if s == "美女写真":
+                        s = "人像写真"
                     if s and s not in folders:
                         folders.append(s)
             mapping: dict[str, str] = {}
@@ -683,6 +685,8 @@ class AppState:
                 for k, v in data["items"].items():
                     if k:
                         folder = str(v).strip() or "默认收藏"
+                        if folder == "美女写真":
+                            folder = "人像写真"
                         if folder not in folders:
                             folders.append(folder)
                         mapping[str(k).lower()] = folder

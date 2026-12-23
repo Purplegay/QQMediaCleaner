@@ -22,9 +22,9 @@ COMMON_NEG_NO_TEXT = [
 ]
 
 PRESETS: dict[str, dict[str, Any]] = {
-    # ==================== 1. 美女 / 人像写真 (12 子分支) ====================
+    # ==================== 1. 人像写真 (12 子分支) ====================
     "beauty": {
-        "label": "美女 / 人像写真",
+        "label": "人像写真",
         "positive": [
             "a high quality real photo of a beautiful young woman",
             "portrait photography of a pretty Asian girl",
@@ -44,7 +44,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "beauty_selfie": {
         "parent": "beauty",
-        "label": "甜美自拍",
+        "label": "人像自拍",
         "positive": [
             "a close-up smartphone selfie photo of a cute young Asian woman smiling",
             "a casual indoor selfie of a pretty girl looking at camera",
@@ -578,9 +578,8 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 
 ZH_HINT_MAP = {
-    "美女": "a photo of a beautiful young woman portrait",
-    "小姐姐": "a photo of a pretty young Asian woman",
-    "自拍": "a female selfie portrait photo",
+    "人像": "a photo of a portrait photography",
+    "自拍": "a portrait selfie photo",
     "写真": "fashion portrait photography of a young woman",
     "汉服": "a pretty Asian woman wearing traditional Chinese hanfu dress",
     "旗袍": "a pretty Asian woman wearing qipao cheongsam dress",
@@ -1067,7 +1066,7 @@ class LocalAIClusterEngine:
     ) -> dict[str, str]:
         """Auto-assign each favorited media_key to its best matching semantic favorite folder."""
         folder_map = [
-            ("beauty", "美女写真"),
+            ("beauty", "人像写真"),
             ("anime", "二次元壁纸"),
             ("game", "游戏截图"),
             ("meme", "表情包"),

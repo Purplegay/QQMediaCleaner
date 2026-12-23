@@ -1880,7 +1880,7 @@ function renderAiSidebar(container) {
   const indexed = st.indexed_in_current || 0;
   const remaining = st.remaining_unindexed !== undefined ? st.remaining_unindexed : Math.max(0, (st.total_indexable || 0) - indexed);
   const pct = Math.min(100, Math.round((indexed / total) * 100));
-  const presets = st.presets || [{ id: "beauty", parent: "", label: "美女 / 人像写真", count: 0, total_bytes: 0 }];
+  const presets = st.presets || [{ id: "beauty", parent: "", label: "人像写真", count: 0, total_bytes: 0 }];
   const topPresets = presets.filter((p) => !p.parent);
   const childrenByParent = new Map();
   presets.forEach((p) => {
@@ -1923,7 +1923,7 @@ function renderAiSidebar(container) {
       .map((p) => {
         const barPct = p.total_bytes > 0 ? Math.max(4, Math.round((p.total_bytes / maxPresetBytes) * 100)) : 0;
         const iconMap = {
-          beauty: ["美", "linear-gradient(135deg,#ec4899,#8b5cf6)"],
+          beauty: ["像", "linear-gradient(135deg,#ec4899,#8b5cf6)"],
           anime: ["漫", "linear-gradient(135deg,#a855f7,#6366f1)"],
           game: ["游", "linear-gradient(135deg,#06b6d4,#2563eb)"],
           meme: ["梗", "linear-gradient(135deg,#f59e0b,#ea580c)"],
