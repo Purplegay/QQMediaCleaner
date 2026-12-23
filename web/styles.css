@@ -959,6 +959,52 @@ body {
   margin-top: 6px;
 }
 
+.fav-folder-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 9px 18px;
+  background: rgba(251, 191, 36, 0.08);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.28);
+}
+
+.fav-chip {
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  background: rgba(15, 23, 42, 0.78);
+  color: #fde68a;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fav-chip:hover {
+  border-color: #fbbf24;
+  color: #fff;
+}
+
+.fav-chip.active {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  border-color: #fde68a;
+  color: #fff;
+  font-weight: 700;
+}
+
+.fav-chip .fav-del {
+  font-size: 11px;
+  opacity: 0.75;
+  margin-left: 2px;
+}
+
+.fav-chip .fav-del:hover {
+  opacity: 1;
+  color: #fecaca;
+}
+
 .chip {
   background: var(--bg);
   border: 1px solid var(--border);

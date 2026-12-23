@@ -34,6 +34,9 @@ DATA_DIR = APP_ROOT / "data"
 MODEL_DIR = APP_ROOT / "models" / "clip-vit-base-patch32"
 
 
+DEFAULT_FAV_FOLDERS = ["默认收藏", "美女写真", "二次元壁纸", "表情包", "重要资料"]
+
+
 class AppState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -57,7 +60,8 @@ class AppState:
         self.feature_running: bool = False
         self.feature_done: int = 0
         self.feature_total: int = 0
-        self.favorites: set[str] = set()
+        self.fav_folders: list[str] = list(DEFAULT_FAV_FOLDERS)
+        self.favorites: dict[str, str] = {}
         self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
 
     def scan(
@@ -116,9 +120,12 @@ class AppState:
             self.feature_running = False
             self.feature_done = 0
             self.feature_total = len(items)
-            self.favorites = self._load_favorites_locked() if not is_demo else set()
             if not is_demo:
+                self.fav_folders, self.favorites = self._load_favorites_locked()
                 self.ai_engine.bind_account(self.account_dir)
+            else:
+                self.fav_folders = list(DEFAULT_FAV_FOLDERS)
+                self.favorites = {}
 
         return self.summary()
 
@@ -134,6 +141,7 @@ class AppState:
                 "merge_thumbs": self.merge_thumbs,
                 "is_demo": self.is_demo,
                 "favorite_count": len(self.favorites),
+                "fav_folders": self._compute_fav_folder_stats_locked(),
                 "stats": self.stats,
                 "groups": self.groups,
                 "months": self.months,
@@ -151,6 +159,7 @@ class AppState:
         month = (params.get("month") or ["all"])[0]
         only_dup = (params.get("only_dup") or ["0"])[0] == "1"
         only_fav = (params.get("only_fav") or ["0"])[0] == "1"
+        fav_folder = (params.get("fav_folder") or ["all"])[0]
         hide_video_thumbs = (params.get("hide_video_thumbs") or ["0"])[0] == "1"
         min_mb = float((params.get("min_mb") or ["0"])[0] or 0)
         q = (params.get("q") or [""])[0].strip().lower()
@@ -184,8 +193,12 @@ class AppState:
                     continue
                 if only_dup and not it.get("is_duplicate"):
                     continue
-                if only_fav and it.get("media_key") not in self.favorites:
-                    continue
+                if only_fav:
+                    item_folder = self.favorites.get(it.get("media_key", ""))
+                    if not item_folder:
+                        continue
+                    if fav_folder != "all" and item_folder != fav_folder:
+                        continue
                 if hide_video_thumbs and it.get("media_type") == "video" and not it.get("is_video_file", True):
                     continue
                 if min_bytes > 0 and it["total_size"] < min_bytes:
@@ -225,6 +238,7 @@ class AppState:
                 enriched["has_thumb"] = bool(it.get("thumb_path"))
                 enriched["is_video_file"] = bool(it.get("is_video_file", it["media_type"] == "video"))
                 enriched["is_favorite"] = it.get("media_key") in self.favorites
+                enriched["fav_folder"] = self.favorites.get(it.get("media_key", ""), "")
                 if grp:
                     enriched["source_name"] = grp["display_name"]
                     enriched["source_nickname"] = grp["nickname"]
@@ -628,17 +642,36 @@ class AppState:
         safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
         return DATA_DIR / f"favorites_{safe_uin}_{key}.json"
 
-    def _load_favorites_locked(self) -> set[str]:
+    def _load_favorites_locked(self) -> tuple[list[str], dict[str, str]]:
+        folders = list(DEFAULT_FAV_FOLDERS)
         if not self.account_dir:
-            return set()
+            return folders, {}
         fp = self._favorites_file(self.account_dir)
         if not fp.is_file():
-            return set()
+            return folders, {}
         try:
             data = json.loads(fp.read_text(encoding="utf-8"))
-            return {str(k).lower() for k in data.get("favorites", []) if k}
+            if isinstance(data.get("folders"), list):
+                for fn in data["folders"]:
+                    s = str(fn).strip()
+                    if s and s not in folders:
+                        folders.append(s)
+            mapping: dict[str, str] = {}
+            if isinstance(data.get("items"), dict):
+                for k, v in data["items"].items():
+                    if k:
+                        folder = str(v).strip() or "默认收藏"
+                        if folder not in folders:
+                            folders.append(folder)
+                        mapping[str(k).lower()] = folder
+            elif isinstance(data.get("favorites"), list):
+                # Backward-compatible migration from v1.1.x list format
+                for k in data["favorites"]:
+                    if k:
+                        mapping[str(k).lower()] = "默认收藏"
+            return folders, mapping
         except Exception:
-            return set()
+            return folders, {}
 
     def _persist_favorites_locked(self) -> None:
         if self.is_demo or not self.account_dir:
@@ -646,12 +679,37 @@ class AppState:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         fp = self._favorites_file(self.account_dir)
         fp.write_text(
-            json.dumps({"favorites": sorted(self.favorites)}, ensure_ascii=False, indent=2),
+            json.dumps(
+                {"folders": self.fav_folders, "items": self.favorites},
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
 
-    def set_favorites(self, item_ids: list[str], favorite: bool = True) -> dict[str, Any]:
+    def _compute_fav_folder_stats_locked(self) -> list[dict[str, Any]]:
+        counts: dict[str, int] = {f: 0 for f in self.fav_folders}
+        sizes: dict[str, int] = {f: 0 for f in self.fav_folders}
+        for it in self.items:
+            folder = self.favorites.get(it.get("media_key", ""))
+            if folder:
+                if folder not in counts:
+                    counts[folder] = 0
+                    sizes[folder] = 0
+                counts[folder] += 1
+                sizes[folder] += int(it.get("total_size", it.get("size", 0)))
+        return [
+            {"name": f, "count": counts.get(f, 0), "total_bytes": sizes.get(f, 0)}
+            for f in self.fav_folders
+        ]
+
+    def set_favorites(
+        self, item_ids: list[str], favorite: bool = True, folder: str = "默认收藏"
+    ) -> dict[str, Any]:
+        clean_folder = (folder or "").strip() or "默认收藏"
         with self.lock:
+            if favorite and clean_folder not in self.fav_folders:
+                self.fav_folders.append(clean_folder)
             changed = 0
             for iid in item_ids:
                 it = self.item_by_id.get(iid)
@@ -659,16 +717,46 @@ class AppState:
                     continue
                 mk = it["media_key"]
                 if favorite:
-                    if mk not in self.favorites:
-                        self.favorites.add(mk)
+                    if self.favorites.get(mk) != clean_folder:
+                        self.favorites[mk] = clean_folder
                         changed += 1
                 else:
                     if mk in self.favorites:
-                        self.favorites.discard(mk)
+                        self.favorites.pop(mk, None)
                         changed += 1
             self._persist_favorites_locked()
             fav_count = len(self.favorites)
-        return {"changed": changed, "favorite_count": fav_count, "favorite": favorite}
+            folder_stats = self._compute_fav_folder_stats_locked()
+        return {
+            "changed": changed,
+            "favorite_count": fav_count,
+            "favorite": favorite,
+            "folder": clean_folder,
+            "fav_folders": folder_stats,
+        }
+
+    def manage_fav_folder(self, action: str, name: str) -> dict[str, Any]:
+        clean = name.strip()
+        if not clean:
+            raise ValueError("收藏夹名称不能为空")
+        with self.lock:
+            if action == "create":
+                if clean not in self.fav_folders:
+                    self.fav_folders.append(clean)
+            elif action == "delete":
+                if clean == "默认收藏":
+                    raise ValueError("不能删除默认收藏夹")
+                self.fav_folders = [f for f in self.fav_folders if f != clean]
+                for mk, f in list(self.favorites.items()):
+                    if f == clean:
+                        self.favorites[mk] = "默认收藏"
+            else:
+                raise ValueError(f"不支持的操作: {action}")
+            self._persist_favorites_locked()
+            return {
+                "fav_folders": self._compute_fav_folder_stats_locked(),
+                "favorite_count": len(self.favorites),
+            }
 
     def analyze_duplicates(self, strategy: str = "keep_best", limit: int = 120) -> dict[str, Any]:
         """Group duplicate items by canonical 32-hex MD5 media_key and pick 1 copy to keep per group."""
@@ -1018,7 +1106,8 @@ def make_handler(state: AppState):
                         for it in state.items
                         if not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True)
                     ]
-                    favs = set(state.favorites)
+                    favs = set(state.favorites.keys())
+                    fav_map = dict(state.favorites)
                 try:
                     res = state.ai_engine.query(
                         items=items_ref,
@@ -1037,6 +1126,7 @@ def make_handler(state: AppState):
                         it["has_thumb"] = bool(it.get("thumb_path"))
                         it["is_video_file"] = bool(it.get("is_video_file", it["media_type"] == "video"))
                         it["is_favorite"] = it.get("media_key") in favs
+                        it["fav_folder"] = fav_map.get(it.get("media_key", ""), "")
                     self._send_json(res)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=500)
@@ -1206,11 +1296,22 @@ def make_handler(state: AppState):
             if path == "/api/favorite":
                 item_ids = body.get("item_ids") or []
                 favorite = bool(body.get("favorite", True))
+                folder = str(body.get("folder") or "默认收藏")
                 if not isinstance(item_ids, list) or not item_ids:
                     self._send_json({"error": "未选择要收藏的文件"}, status=400)
                     return
-                res = state.set_favorites([str(x) for x in item_ids], favorite=favorite)
+                res = state.set_favorites([str(x) for x in item_ids], favorite=favorite, folder=folder)
                 self._send_json(res)
+                return
+
+            if path == "/api/favorites/folders":
+                action = str(body.get("action") or "create")
+                name = str(body.get("name") or "")
+                try:
+                    res = state.manage_fav_folder(action=action, name=name)
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=400)
                 return
 
             if path == "/api/reveal":

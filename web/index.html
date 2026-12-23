@@ -217,6 +217,9 @@
           </div>
         </div>
 
+        <!-- 收藏夹分类栏（勾选「仅收藏」或点「我的收藏」时显示） -->
+        <div class="fav-folder-bar hidden" id="favFolderBar"></div>
+
         <!-- 当前分组信息头 -->
         <div class="active-group-bar" id="activeGroupBar">
           <span id="activeGroupTitle">全部来源</span>
@@ -253,7 +256,8 @@
         <input type="checkbox" id="chkIncludeThumbs" checked />
         <span>连带清理缩略图</span>
       </label>
-      <button class="btn btn-secondary" id="btnFavSelected">★ 收藏所选</button>
+      <select id="actionFavFolderSelect" class="select" style="padding:6px 8px;font-size:12px;" title="选择收藏目标分类夹"></select>
+      <button class="btn btn-secondary" id="btnFavSelected">★ 收藏到此夹</button>
       <button class="btn btn-danger-soft" id="btnDeleteRecycle">移入回收站（安全）</button>
       <button class="btn btn-danger" id="btnDeletePermanent">彻底删除</button>
     </div>

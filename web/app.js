@@ -13,6 +13,9 @@ const state = {
   sort: "time_desc",
   onlyDup: false,
   onlyFav: false,
+  activeFavFolder: "all",
+  targetFavFolder: "默认收藏",
+  favFolders: [],
   itemSearch: "",
   page: 1,
   pageSize: 60,
@@ -336,16 +339,106 @@ function syncSourceTabVisibility(summary) {
   }
 }
 
-function updateFavoriteBadge(count) {
+function updateFavoriteBadge(count, folders = null) {
   const btn = $("btnMyFavorites");
   if (btn) {
     btn.textContent = `★ 我的收藏 (${count || 0})`;
+  }
+  if (Array.isArray(folders)) {
+    state.favFolders = folders;
+    syncFavFolderSelects();
+    renderFavFolderBar();
+  }
+}
+
+function syncFavFolderSelects() {
+  const folders = state.favFolders.length
+    ? state.favFolders
+    : [{ name: "默认收藏", count: 0 }];
+  const sel = $("actionFavFolderSelect");
+  if (sel) {
+    sel.innerHTML = folders
+      .map(
+        (f) => `<option value="${escapeHtml(f.name)}" ${f.name === state.targetFavFolder ? "selected" : ""}>★ ${escapeHtml(f.name)} (${f.count || 0})</option>`
+      )
+      .join("");
+  }
+}
+
+function renderFavFolderBar() {
+  const bar = $("favFolderBar");
+  if (!bar) return;
+  const showBar = state.onlyFav && state.sidebarMode !== "session" && state.sidebarMode !== "ai";
+  bar.classList.toggle("hidden", !showBar);
+  if (!showBar) return;
+
+  const totalFav = state.favFolders.reduce((acc, f) => acc + (f.count || 0), 0);
+  const chips = [
+    `<button type="button" class="fav-chip ${state.activeFavFolder === "all" ? "active" : ""}" data-fav-folder="all">全部收藏 (${totalFav})</button>`,
+    ...state.favFolders.map(
+      (f) => `
+      <button type="button" class="fav-chip ${state.activeFavFolder === f.name ? "active" : ""}" data-fav-folder="${escapeHtml(f.name)}">
+        <span>${escapeHtml(f.name)} (${f.count || 0})</span>
+        ${f.name !== "默认收藏" ? `<span class="fav-del" data-del-fav-folder="${escapeHtml(f.name)}" title="删除此收藏夹（图片会安全保留在默认收藏）">✕</span>` : ""}
+      </button>`
+    ),
+    `<button type="button" class="fav-chip" id="btnNewFavFolder" style="border-style:dashed;">＋ 新建收藏夹</button>`,
+  ];
+  bar.innerHTML = chips.join("");
+
+  bar.querySelectorAll("[data-fav-folder]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      if (e.target.dataset.delFavFolder) return;
+      state.activeFavFolder = btn.dataset.favFolder;
+      if (state.activeFavFolder !== "all") {
+        state.targetFavFolder = state.activeFavFolder;
+        syncFavFolderSelects();
+      }
+      state.page = 1;
+      renderFavFolderBar();
+      loadItems();
+    });
+  });
+
+  bar.querySelectorAll("[data-del-fav-folder]").forEach((delBtn) => {
+    delBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const name = delBtn.dataset.delFavFolder;
+      if (!window.confirm(`确定删除收藏夹「${name}」吗？（里面的收藏会自动移回「默认收藏」，不会丢失）`)) return;
+      try {
+        const res = await apiPost("/api/favorites/folders", { action: "delete", name });
+        if (state.activeFavFolder === name) state.activeFavFolder = "all";
+        if (state.targetFavFolder === name) state.targetFavFolder = "默认收藏";
+        updateFavoriteBadge(res.favorite_count, res.fav_folders);
+        loadItems();
+        showToast(`已删除收藏夹「${name}」`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+
+  const newBtn = $("btnNewFavFolder");
+  if (newBtn) {
+    newBtn.onclick = async () => {
+      const name = window.prompt("请输入新收藏夹名称（例如：古风壁纸 / 重要发票 / 搞笑图）：");
+      if (!name || !name.trim()) return;
+      try {
+        const res = await apiPost("/api/favorites/folders", { action: "create", name: name.trim() });
+        state.targetFavFolder = name.trim();
+        updateFavoriteBadge(res.favorite_count, res.fav_folders);
+        showToast(`已新建收藏夹「${name.trim()}」`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
   }
 }
 
 function openMyFavoritesView() {
   // Switch to normal media grid with clean filters showing ALL favorited items
   state.onlyFav = true;
+  state.activeFavFolder = "all";
   state.onlyDup = false;
   state.mediaType = "all";
   state.month = "all";
@@ -365,6 +458,7 @@ function openMyFavoritesView() {
   if (state.sidebarMode === "session" || state.sidebarMode === "ai") {
     switchSidebarMode(hasRealSourceGroups(state.summary) ? "source" : "feature");
   } else {
+    renderFavFolderBar();
     renderGroupList();
     loadItems();
   }
@@ -382,7 +476,7 @@ function applySummary(summary) {
   $("statImageCount").textContent = String(stats.image_count || 0);
   $("statVideoCount").textContent = String(stats.video_count || 0);
   $("statGroupCount").textContent = String((summary.groups || []).length);
-  updateFavoriteBadge(summary.favorite_count || 0);
+  updateFavoriteBadge(summary.favorite_count || 0, summary.fav_folders || null);
 
   // Months select
   const monthSel = $("filterMonth");
@@ -725,6 +819,7 @@ async function loadItems() {
     min_mb: state.minMb,
     only_dup: state.onlyDup ? "1" : "0",
     only_fav: state.onlyFav ? "1" : "0",
+    fav_folder: state.onlyFav ? state.activeFavFolder : "all",
     hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     q: state.itemSearch,
     sort: state.sort,
@@ -742,7 +837,10 @@ async function loadItems() {
   const activeGroup = (state.summary?.groups || []).find((g) => g.source_id === state.activeSourceId);
   const activeFeat = (state.featureGroups || []).find((f) => f.feature_id === state.activeFeatureId);
   if (state.onlyFav) {
-    $("activeGroupTitle").textContent = "★ 我的收藏（受防误删保护）";
+    $("activeGroupTitle").textContent =
+      state.activeFavFolder === "all"
+        ? "★ 我的收藏 · 全部（受防误删保护）"
+        : `★ 收藏夹：${state.activeFavFolder}`;
   } else if (state.sidebarMode === "feature") {
     $("activeGroupTitle").textContent = activeFeat ? activeFeat.label : "全部智能特征";
   } else if (state.sidebarMode === "month") {
@@ -807,7 +905,7 @@ function renderMediaGrid() {
             </div>
             <div class="media-meta-row">
               <span>${escapeHtml(it.month)}</span>
-              <span>${escapeHtml(it.sender_name || it.category)}${thumbHint}</span>
+              <span>${it.fav_folder ? `★ ${escapeHtml(it.fav_folder)}` : escapeHtml(it.sender_name || it.category)}${thumbHint}</span>
             </div>
           </div>
         </div>
@@ -1000,18 +1098,37 @@ function openPreview(item) {
     <div class="meta-kv"><span>关联缩略图</span><strong>${item.linked_thumbs?.length || 0} 个</strong></div>
     <div class="meta-kv"><span>本地文件路径</span><code>${escapeHtml(item.path)}</code></div>
     <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px;">
-      <button class="btn ${item.is_favorite ? "btn-warning" : "btn-secondary"}" id="btnPreviewFav">${item.is_favorite ? "★ 已收藏（点击取消）" : "☆ 加入收藏（防误删）"}</button>
+      <select id="previewFavFolder" class="select full-width">
+        ${(state.favFolders.length ? state.favFolders : [{ name: "默认收藏" }])
+          .map(
+            (f) => `<option value="${escapeHtml(f.name)}" ${(item.fav_folder || state.targetFavFolder) === f.name ? "selected" : ""}>收藏夹：${escapeHtml(f.name)}</option>`
+          )
+          .join("")}
+      </select>
+      <button class="btn ${item.is_favorite ? "btn-warning" : "btn-secondary"}" id="btnPreviewFav">${item.is_favorite ? `★ 已收藏于「${escapeHtml(item.fav_folder || "默认收藏")}」（取消）` : "☆ 加入该收藏夹（防误删）"}</button>
       <button class="btn btn-secondary" id="btnPreviewReveal">在资源管理器中定位</button>
       <button class="btn btn-danger-soft" id="btnPreviewDelete">移入回收站</button>
       <button class="btn btn-danger" id="btnPreviewPermanent">彻底删除</button>
     </div>
   `;
 
+  $("previewFavFolder").onchange = async (e) => {
+    const newFolder = e.target.value;
+    state.targetFavFolder = newFolder;
+    syncFavFolderSelects();
+    if (item.is_favorite) {
+      await toggleFavorite([item.id], true, newFolder);
+      item.fav_folder = newFolder;
+      $("btnPreviewFav").textContent = `★ 已收藏于「${newFolder}」（取消）`;
+    }
+  };
   $("btnPreviewFav").onclick = async () => {
+    const folder = $("previewFavFolder").value || state.targetFavFolder || "默认收藏";
     const nextFav = !item.is_favorite;
-    await toggleFavorite([item.id], nextFav);
+    await toggleFavorite([item.id], nextFav, folder);
     item.is_favorite = nextFav;
-    $("btnPreviewFav").textContent = nextFav ? "★ 已收藏（点击取消）" : "☆ 加入收藏（防误删）";
+    item.fav_folder = nextFav ? folder : "";
+    $("btnPreviewFav").textContent = nextFav ? `★ 已收藏于「${folder}」（取消）` : "☆ 加入该收藏夹（防误删）";
     $("btnPreviewFav").className = `btn ${nextFav ? "btn-warning" : "btn-secondary"}`;
   };
   $("btnPreviewReveal").onclick = async () => {
@@ -1033,12 +1150,21 @@ function openPreview(item) {
   $("previewModal").classList.remove("hidden");
 }
 
-async function toggleFavorite(itemIds, favorite) {
+async function toggleFavorite(itemIds, favorite, folder = null) {
   if (!itemIds.length) return;
+  const targetFolder = folder || state.targetFavFolder || "默认收藏";
   try {
-    const res = await apiPost("/api/favorite", { item_ids: itemIds, favorite });
-    updateFavoriteBadge(res.favorite_count);
-    showToast(favorite ? `★ 已收藏 ${itemIds.length} 项（批量删除和去重将自动保护）` : `已取消收藏 ${itemIds.length} 项`);
+    const res = await apiPost("/api/favorite", {
+      item_ids: itemIds,
+      favorite,
+      folder: targetFolder,
+    });
+    updateFavoriteBadge(res.favorite_count, res.fav_folders);
+    showToast(
+      favorite
+        ? `★ 已收藏 ${itemIds.length} 项到「${res.folder}」（防误删保护）`
+        : `已取消收藏 ${itemIds.length} 项`
+    );
     if (state.sidebarMode === "session") {
       await loadSessions();
     } else if (state.sidebarMode === "ai") {
@@ -1109,15 +1235,18 @@ function switchSidebarMode(mode) {
   }
   if (isSession) {
     state.sessionPage = 1;
+    renderFavFolderBar();
     renderGroupList();
     loadSessions();
   } else if (isAi) {
     state.page = 1;
+    renderFavFolderBar();
     refreshAiStatus(true);
   } else if (mode === "feature") {
     state.activeSourceId = "all";
     state.activeFeatureId = "all";
     state.page = 1;
+    renderFavFolderBar();
     loadFeatureGroups();
     loadItems();
   } else {
@@ -1129,6 +1258,7 @@ function switchSidebarMode(mode) {
       state.activeSourceId = "all";
     }
     state.page = 1;
+    renderFavFolderBar();
     renderGroupList();
     loadItems();
   }
@@ -1601,6 +1731,8 @@ function bindEvents() {
   });
   $("filterOnlyFav").addEventListener("change", (e) => {
     state.onlyFav = e.target.checked;
+    if (!state.onlyFav) state.activeFavFolder = "all";
+    renderFavFolderBar();
     reloadFromFirst();
   });
   const onToggleHideVideoThumbs = (checked) => {
@@ -1735,8 +1867,11 @@ function bindEvents() {
   });
 
   // Delete & Favorite buttons
+  $("actionFavFolderSelect").addEventListener("change", (e) => {
+    state.targetFavFolder = e.target.value;
+  });
   $("btnFavSelected").addEventListener("click", () =>
-    toggleFavorite([...state.selectedIds], true)
+    toggleFavorite([...state.selectedIds], true, $("actionFavFolderSelect").value)
   );
   $("btnDeleteRecycle").addEventListener("click", () =>
     performDelete([...state.selectedIds], false)

@@ -251,19 +251,20 @@ class TestQQMediaCleaner(unittest.TestCase):
                 f_items = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(f_items["total"], feat["features"][0]["count"])
 
-            # 10. Favorite protection: favorited item cannot be deleted when skip_favorites=True
+            # 10. Favorite folders & protection: favorited item cannot be deleted when skip_favorites=True
             fav_target = state.items[0]
             fav_req = urllib.request.Request(
                 f"{base}/api/favorite",
-                data=json.dumps({"item_ids": [fav_target["id"]], "favorite": True}).encode("utf-8"),
+                data=json.dumps({"item_ids": [fav_target["id"]], "favorite": True, "folder": "美女写真"}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
             with urllib.request.urlopen(fav_req) as resp:
                 fav_res = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(fav_res["favorite_count"], 1)
+            self.assertEqual(fav_res["folder"], "美女写真")
 
-            with urllib.request.urlopen(f"{base}/api/items?only_fav=1") as resp:
+            with urllib.request.urlopen(f"{base}/api/items?only_fav=1&fav_folder=%E7%BE%8E%E5%A5%B3%E5%86%99%E7%9C%9F") as resp:
                 only_fav_res = json.loads(resp.read().decode("utf-8"))
             self.assertGreaterEqual(only_fav_res["total"], 1)
 
