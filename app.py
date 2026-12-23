@@ -1,0 +1,1299 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import mimetypes
+import os
+import shutil
+import subprocess
+import threading
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from backend.ai_cluster import LocalAIClusterEngine
+from backend.batch_matcher import (
+    compute_bytes_md5,
+    match_folder_against_items,
+    match_keys_against_items,
+)
+from backend.demo_generator import generate_demo_qqnt_dataset
+from backend.feature_analyzer import build_feature_groups
+from backend.qqnt_scanner import detect_qqnt_accounts, extract_media_key, scan_qqnt_media
+from backend.safe_cleaner import delete_media_files, is_path_within
+from backend.source_resolver import SourceResolver, detect_image_mime
+
+APP_ROOT = Path(__file__).resolve().parent
+WEB_DIR = APP_ROOT / "web"
+DEMO_DIR = APP_ROOT / "demo_data"
+DATA_DIR = APP_ROOT / "data"
+MODEL_DIR = APP_ROOT / "models" / "clip-vit-base-patch32"
+
+
+class AppState:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.account_dir: str = ""
+        self.nt_data_dir: str = ""
+        self.decrypted_db_dir: str = ""
+        self.mapping_json_path: str = ""
+        self.include_emoji: bool = False
+        self.include_file_media: bool = False
+        self.merge_thumbs: bool = True
+        self.is_demo: bool = False
+        self.items: list[dict[str, Any]] = []
+        self.item_by_id: dict[str, dict[str, Any]] = {}
+        self.groups: list[dict[str, Any]] = []
+        self.group_by_id: dict[str, dict[str, Any]] = {}
+        self.stats: dict[str, Any] = {}
+        self.diagnostics: dict[str, Any] = {}
+        self.months: list[str] = []
+        self.feature_groups: list[dict[str, Any]] | None = None
+        self.feature_running: bool = False
+        self.feature_done: int = 0
+        self.feature_total: int = 0
+        self.favorites: set[str] = set()
+        self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
+
+    def scan(
+        self,
+        account_dir: str,
+        decrypted_db_dir: str = "",
+        mapping_json_path: str = "",
+        include_emoji: bool = False,
+        include_file_media: bool = False,
+        merge_thumbs: bool = True,
+        is_demo: bool = False,
+    ) -> dict[str, Any]:
+        scan_res = scan_qqnt_media(
+            account_dir=account_dir,
+            include_emoji=include_emoji,
+            include_file_media=include_file_media,
+            merge_thumbs=merge_thumbs,
+        )
+        nt_data_path = Path(scan_res["nt_data_dir"])
+        nt_db_path = nt_data_path.parent / "nt_db"
+
+        resolver = SourceResolver(
+            nt_data_dir=nt_data_path,
+            nt_db_dir=nt_db_path if nt_db_path.is_dir() else None,
+            decrypted_db_dir=Path(decrypted_db_dir) if decrypted_db_dir else None,
+            mapping_json_path=Path(mapping_json_path) if mapping_json_path else None,
+        )
+        diagnostics = resolver.load()
+        # Also auto-load user's persisted custom group assignments for this account
+        if not is_demo:
+            custom_json = self._custom_groups_file(str(Path(account_dir).resolve()))
+            if custom_json.is_file():
+                resolver._load_mapping_json(custom_json)
+        items = scan_res["items"]
+        groups = resolver.attach_to_items(items)
+        months = sorted({it["month"] for it in items}, reverse=True)
+
+        with self.lock:
+            self.account_dir = str(Path(account_dir).resolve())
+            self.nt_data_dir = scan_res["nt_data_dir"]
+            self.decrypted_db_dir = decrypted_db_dir
+            self.mapping_json_path = mapping_json_path
+            self.include_emoji = include_emoji
+            self.include_file_media = include_file_media
+            self.merge_thumbs = merge_thumbs
+            self.is_demo = is_demo
+            self.items = items
+            self.item_by_id = {it["id"]: it for it in items}
+            self.groups = groups
+            self.group_by_id = {g["source_id"]: g for g in groups}
+            self.stats = scan_res["stats"]
+            self.diagnostics = diagnostics
+            self.months = months
+            self.feature_groups = None
+            self.feature_running = False
+            self.feature_done = 0
+            self.feature_total = len(items)
+            self.favorites = self._load_favorites_locked() if not is_demo else set()
+            if not is_demo:
+                self.ai_engine.bind_account(self.account_dir)
+
+        return self.summary()
+
+    def summary(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "account_dir": self.account_dir,
+                "nt_data_dir": self.nt_data_dir,
+                "decrypted_db_dir": self.decrypted_db_dir,
+                "mapping_json_path": self.mapping_json_path,
+                "include_emoji": self.include_emoji,
+                "include_file_media": self.include_file_media,
+                "merge_thumbs": self.merge_thumbs,
+                "is_demo": self.is_demo,
+                "favorite_count": len(self.favorites),
+                "stats": self.stats,
+                "groups": self.groups,
+                "months": self.months,
+                "diagnostics": self.diagnostics,
+            }
+
+    def query_items(self, params: dict[str, list[str]]) -> dict[str, Any]:
+        source_id = (params.get("source_id") or ["all"])[0]
+        group_type = (params.get("group_type") or ["all"])[0]
+        feature_id = (params.get("feature_id") or ["all"])[0]
+        media_type = (params.get("media_type") or ["all"])[0]
+        category = (params.get("category") or ["all"])[0]
+        month = (params.get("month") or ["all"])[0]
+        only_dup = (params.get("only_dup") or ["0"])[0] == "1"
+        only_fav = (params.get("only_fav") or ["0"])[0] == "1"
+        min_mb = float((params.get("min_mb") or ["0"])[0] or 0)
+        q = (params.get("q") or [""])[0].strip().lower()
+        sort_by = (params.get("sort") or ["time_desc"])[0]
+        page = max(1, int((params.get("page") or ["1"])[0] or 1))
+        page_size = min(200, max(10, int((params.get("page_size") or ["60"])[0] or 60)))
+
+        min_bytes = int(min_mb * 1024 * 1024)
+        if feature_id != "all":
+            self.get_feature_groups()
+
+        with self.lock:
+            group_by_id = self.group_by_id
+            filtered: list[dict[str, Any]] = []
+            for it in self.items:
+                sid = it["source_id"]
+                grp = group_by_id.get(sid)
+                if source_id != "all" and sid != source_id:
+                    continue
+                if group_type != "all":
+                    gtype = grp["type"] if grp else "unassigned"
+                    if gtype != group_type:
+                        continue
+                if feature_id != "all" and it.get("feature_id") != feature_id:
+                    continue
+                if media_type != "all" and it["media_type"] != media_type:
+                    continue
+                if category != "all" and it["category"] != category:
+                    continue
+                if month != "all" and it["month"] != month:
+                    continue
+                if only_dup and not it.get("is_duplicate"):
+                    continue
+                if only_fav and it.get("media_key") not in self.favorites:
+                    continue
+                if min_bytes > 0 and it["total_size"] < min_bytes:
+                    continue
+                if q:
+                    hay = " ".join(
+                        [
+                            it["filename"],
+                            it["rel_path"],
+                            it.get("sender_name", ""),
+                            grp["display_name"] if grp else "",
+                            grp["nickname"] if grp else "",
+                            grp["remark"] if grp else "",
+                            grp["uin"] if grp else "",
+                        ]
+                    ).lower()
+                    if q not in hay:
+                        continue
+                filtered.append(it)
+
+            if sort_by == "size_desc":
+                filtered.sort(key=lambda x: x["total_size"], reverse=True)
+            elif sort_by == "size_asc":
+                filtered.sort(key=lambda x: x["total_size"])
+            elif sort_by == "time_asc":
+                filtered.sort(key=lambda x: x["mtime"])
+            else:
+                filtered.sort(key=lambda x: x["mtime"], reverse=True)
+
+            total = len(filtered)
+            total_bytes = sum(x["total_size"] for x in filtered)
+            start = (page - 1) * page_size
+            page_items = []
+            for it in filtered[start : start + page_size]:
+                grp = group_by_id.get(it["source_id"])
+                enriched = dict(it)
+                enriched["has_thumb"] = bool(it.get("thumb_path"))
+                enriched["is_video_file"] = bool(it.get("is_video_file", it["media_type"] == "video"))
+                enriched["is_favorite"] = it.get("media_key") in self.favorites
+                if grp:
+                    enriched["source_name"] = grp["display_name"]
+                    enriched["source_nickname"] = grp["nickname"]
+                    enriched["source_remark"] = grp["remark"]
+                    enriched["source_type"] = grp["type"]
+                    enriched["source_uin"] = grp["uin"]
+                page_items.append(enriched)
+
+        return {
+            "total": total,
+            "total_bytes": total_bytes,
+            "page": page,
+            "page_size": page_size,
+            "items": page_items,
+            "all_ids": [x["id"] for x in filtered],
+        }
+
+    def delete_items(
+        self,
+        item_ids: list[str],
+        include_thumbs: bool = True,
+        permanent: bool = False,
+        skip_favorites: bool = True,
+    ) -> dict[str, Any]:
+        with self.lock:
+            if not self.nt_data_dir:
+                raise ValueError("尚未扫描任何 QQ 媒体目录")
+            target_paths: list[str] = []
+            skipped_fav_count = 0
+            for iid in item_ids:
+                it = self.item_by_id.get(iid)
+                if not it:
+                    continue
+                if skip_favorites and it.get("media_key") in self.favorites:
+                    skipped_fav_count += 1
+                    continue
+                target_paths.append(it["path"])
+                if include_thumbs:
+                    for th in it.get("linked_thumbs", []):
+                        target_paths.append(th["path"])
+            nt_data_dir = self.nt_data_dir
+
+        res = delete_media_files(target_paths, allowed_root=nt_data_dir, permanent=permanent)
+        res["skipped_favorites"] = skipped_fav_count
+
+        # Refresh in-memory state by removing deleted files
+        deleted_set = set(res["deleted_paths"])
+        if deleted_set:
+            with self.lock:
+                remaining: list[dict[str, Any]] = []
+                for it in self.items:
+                    if it["path"] in deleted_set:
+                        continue
+                    it["linked_thumbs"] = [
+                        th for th in it.get("linked_thumbs", []) if th["path"] not in deleted_set
+                    ]
+                    it["total_size"] = it["size"] + sum(t["size"] for t in it["linked_thumbs"])
+                    remaining.append(it)
+                self.items = remaining
+                self.item_by_id = {it["id"]: it for it in remaining}
+                self.feature_groups = None
+                self.feature_running = False
+                self._recompute_groups_locked()
+
+        res["state"] = self.summary()
+        return res
+
+    def assign_items_to_group(
+        self,
+        item_ids: list[str],
+        name: str,
+        group_type: str = "group",
+        remark: str = "",
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("分组名称不能为空")
+        stype = "friend" if group_type == "friend" else "group"
+        sid = f"{stype}:custom_{hashlib.md5((stype + ':' + clean_name).encode('utf-8')).hexdigest()[:10]}"
+
+        with self.lock:
+            if sid not in self.group_by_id:
+                new_grp = {
+                    "source_id": sid,
+                    "type": stype,
+                    "uin": "",
+                    "uid": "",
+                    "nickname": clean_name,
+                    "remark": remark.strip(),
+                    "display_name": remark.strip() or clean_name,
+                    "category": "手动归类",
+                    "member_count": 0,
+                    "avatar_path": "",
+                    "avatar_hint": "",
+                    "item_count": 0,
+                    "image_count": 0,
+                    "video_count": 0,
+                    "total_bytes": 0,
+                    "latest_mtime": 0.0,
+                }
+                self.groups.append(new_grp)
+                self.group_by_id[sid] = new_grp
+
+            updated = 0
+            for iid in item_ids:
+                it = self.item_by_id.get(iid)
+                if it:
+                    it["source_id"] = sid
+                    updated += 1
+            self._recompute_groups_locked()
+            if not self.is_demo and self.account_dir:
+                self._persist_custom_groups_locked()
+
+        return {"source_id": sid, "updated": updated, "state": self.summary()}
+
+    def _custom_groups_file(self, account_dir: str) -> Path:
+        key = hashlib.md5(account_dir.lower().encode("utf-8")).hexdigest()[:12]
+        uin = Path(account_dir).name
+        safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
+        return DATA_DIR / f"custom_groups_{safe_uin}_{key}.json"
+
+    def _persist_custom_groups_locked(self) -> None:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        custom_sources = [
+            {
+                "source_id": g["source_id"],
+                "type": g["type"],
+                "uin": g.get("uin", ""),
+                "nickname": g.get("nickname", ""),
+                "remark": g.get("remark", ""),
+                "category": g.get("category", "手动归类"),
+                "avatar_path": g.get("avatar_path", ""),
+            }
+            for g in self.groups
+            if ":custom_" in g["source_id"]
+        ]
+        custom_sids = {s["source_id"] for s in custom_sources}
+        media_links = [
+            {"media_key": it["media_key"], "source_id": it["source_id"]}
+            for it in self.items
+            if it["source_id"] in custom_sids
+        ]
+        out_path = self._custom_groups_file(self.account_dir)
+        out_path.write_text(
+            json.dumps({"sources": custom_sources, "media_links": media_links}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def query_sessions(self, params: dict[str, list[str]]) -> dict[str, Any]:
+        """Cluster media items into burst chat sessions by time gap."""
+        gap_minutes = max(1, min(1440, int((params.get("gap_minutes") or ["5"])[0] or 5)))
+        only_unassigned = (params.get("only_unassigned") or ["1"])[0] == "1"
+        min_count = max(1, int((params.get("min_count") or ["2"])[0] or 2))
+        sort_by = (params.get("sort") or ["size_desc"])[0]
+        page = max(1, int((params.get("page") or ["1"])[0] or 1))
+        page_size = min(60, max(5, int((params.get("page_size") or ["20"])[0] or 20)))
+
+        gap_sec = gap_minutes * 60
+        with self.lock:
+            pool = [
+                it
+                for it in self.items
+                if (not only_unassigned or it.get("source_id") == "unassigned")
+            ]
+
+        pool.sort(key=lambda x: x["mtime"])
+        clusters: list[list[dict[str, Any]]] = []
+        for it in pool:
+            if not clusters or (it["mtime"] - clusters[-1][-1]["mtime"]) > gap_sec:
+                clusters.append([it])
+            else:
+                clusters[-1].append(it)
+
+        sessions: list[dict[str, Any]] = []
+        for idx, cl in enumerate(clusters, start=1):
+            if len(cl) < min_count:
+                continue
+            total_bytes = sum(x["total_size"] for x in cl)
+            img_cnt = sum(1 for x in cl if x["media_type"] == "image")
+            vid_cnt = len(cl) - img_cnt
+            sessions.append({
+                "session_id": f"sess_{idx}",
+                "start_time": cl[0]["mtime"],
+                "end_time": cl[-1]["mtime"],
+                "month": cl[-1]["month"],
+                "count": len(cl),
+                "image_count": img_cnt,
+                "video_count": vid_cnt,
+                "total_bytes": total_bytes,
+                "item_ids": [x["id"] for x in cl],
+                "preview_items": [
+                    {
+                        "id": x["id"],
+                        "media_key": x["media_key"],
+                        "media_type": x["media_type"],
+                        "is_video_file": bool(x.get("is_video_file", x["media_type"] == "video")),
+                        "has_thumb": bool(x.get("thumb_path")),
+                        "is_favorite": x.get("media_key") in self.favorites,
+                        "total_size": x["total_size"],
+                        "filename": x["filename"],
+                    }
+                    for x in cl[:6]
+                ],
+            })
+
+        if sort_by == "count_desc":
+            sessions.sort(key=lambda s: (s["count"], s["total_bytes"]), reverse=True)
+        elif sort_by == "time_desc":
+            sessions.sort(key=lambda s: s["end_time"], reverse=True)
+        else:
+            sessions.sort(key=lambda s: s["total_bytes"], reverse=True)
+
+        total = len(sessions)
+        total_items = sum(s["count"] for s in sessions)
+        total_bytes_all = sum(s["total_bytes"] for s in sessions)
+        start = (page - 1) * page_size
+        return {
+            "total": total,
+            "total_items": total_items,
+            "total_bytes": total_bytes_all,
+            "page": page,
+            "page_size": page_size,
+            "gap_minutes": gap_minutes,
+            "sessions": sessions[start : start + page_size],
+        }
+
+    def inspect_junk_caches(self) -> dict[str, Any]:
+        """Measure purely disposable QQNT junk folders (nt_data/log and nt_temp)."""
+        with self.lock:
+            nt_data = Path(self.nt_data_dir) if self.nt_data_dir else None
+        if not nt_data or not nt_data.is_dir():
+            return {"targets": []}
+
+        nt_qq = nt_data.parent
+        specs = [
+            ("log", "QQ 运行日志 (nt_data/log)", nt_data / "log"),
+            ("nt_temp", "长图瓦片临时缓存 (nt_temp)", nt_qq / "nt_temp"),
+        ]
+        targets = []
+        for key, label, folder in specs:
+            fcount = 0
+            fbytes = 0
+            if folder.is_dir():
+                for root_str, _dirs, files in os.walk(folder):
+                    rp = Path(root_str)
+                    for fn in files:
+                        try:
+                            fbytes += (rp / fn).stat().st_size
+                            fcount += 1
+                        except OSError:
+                            pass
+            targets.append({
+                "key": key,
+                "label": label,
+                "path": str(folder),
+                "file_count": fcount,
+                "total_bytes": fbytes,
+            })
+        return {"targets": targets}
+
+    def clean_junk_caches(self, keys: list[str], permanent: bool = False) -> dict[str, Any]:
+        """Delete files inside verified QQNT junk folders only (nt_data/log, nt_temp)."""
+        with self.lock:
+            nt_data = Path(self.nt_data_dir) if self.nt_data_dir else None
+        if not nt_data or not nt_data.is_dir():
+            raise ValueError("尚未扫描 QQNT 目录")
+        nt_qq = nt_data.parent
+        allowed_map = {
+            "log": nt_data / "log",
+            "nt_temp": nt_qq / "nt_temp",
+        }
+        total_deleted = 0
+        total_freed = 0
+        total_dirs = 0
+        for key in keys:
+            folder = allowed_map.get(key)
+            if not folder or not folder.is_dir():
+                continue
+            files = [str(p) for p in folder.rglob("*") if p.is_file()]
+            if not files:
+                continue
+            res = delete_media_files(files, allowed_root=folder, permanent=permanent)
+            total_deleted += res["deleted_count"]
+            total_freed += res["freed_bytes"]
+            total_dirs += res.get("removed_empty_dirs", 0)
+        return {
+            "deleted_count": total_deleted,
+            "freed_bytes": total_freed,
+            "removed_empty_dirs": total_dirs,
+            "junk": self.inspect_junk_caches(),
+        }
+
+    def get_feature_groups(self) -> list[dict[str, Any]]:
+        with self.lock:
+            if self.feature_groups is not None:
+                return self.feature_groups
+            items_ref = list(self.items)
+        groups = build_feature_groups(items_ref)
+        with self.lock:
+            self.feature_groups = groups
+            self.feature_done = len(items_ref)
+            self.feature_total = len(items_ref)
+            self.feature_running = False
+            return groups
+
+    def get_feature_status(self, sync: bool = False) -> dict[str, Any]:
+        if sync:
+            groups = self.get_feature_groups()
+            return {
+                "ready": True,
+                "running": False,
+                "done": self.feature_total,
+                "total": self.feature_total,
+                "features": groups,
+            }
+        with self.lock:
+            if self.feature_groups is not None:
+                return {
+                    "ready": True,
+                    "running": False,
+                    "done": self.feature_total,
+                    "total": self.feature_total,
+                    "features": self.feature_groups,
+                }
+            if not self.feature_running and self.items:
+                self.feature_running = True
+                self.feature_done = 0
+                self.feature_total = len(self.items)
+                items_ref = list(self.items)
+
+                def _worker() -> None:
+                    def _on_prog(done: int, total: int) -> None:
+                        with self.lock:
+                            self.feature_done = done
+                            self.feature_total = total
+
+                    groups = build_feature_groups(items_ref, progress_cb=_on_prog)
+                    with self.lock:
+                        self.feature_groups = groups
+                        self.feature_done = len(items_ref)
+                        self.feature_total = len(items_ref)
+                        self.feature_running = False
+
+                threading.Thread(target=_worker, daemon=True).start()
+
+            return {
+                "ready": False,
+                "running": self.feature_running,
+                "done": self.feature_done,
+                "total": self.feature_total,
+                "features": [],
+            }
+
+    def _favorites_file(self, account_dir: str) -> Path:
+        key = hashlib.md5(account_dir.lower().encode("utf-8")).hexdigest()[:12]
+        uin = Path(account_dir).name
+        safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
+        return DATA_DIR / f"favorites_{safe_uin}_{key}.json"
+
+    def _load_favorites_locked(self) -> set[str]:
+        if not self.account_dir:
+            return set()
+        fp = self._favorites_file(self.account_dir)
+        if not fp.is_file():
+            return set()
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            return {str(k).lower() for k in data.get("favorites", []) if k}
+        except Exception:
+            return set()
+
+    def _persist_favorites_locked(self) -> None:
+        if self.is_demo or not self.account_dir:
+            return
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fp = self._favorites_file(self.account_dir)
+        fp.write_text(
+            json.dumps({"favorites": sorted(self.favorites)}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def set_favorites(self, item_ids: list[str], favorite: bool = True) -> dict[str, Any]:
+        with self.lock:
+            changed = 0
+            for iid in item_ids:
+                it = self.item_by_id.get(iid)
+                if not it:
+                    continue
+                mk = it["media_key"]
+                if favorite:
+                    if mk not in self.favorites:
+                        self.favorites.add(mk)
+                        changed += 1
+                else:
+                    if mk in self.favorites:
+                        self.favorites.discard(mk)
+                        changed += 1
+            self._persist_favorites_locked()
+            fav_count = len(self.favorites)
+        return {"changed": changed, "favorite_count": fav_count, "favorite": favorite}
+
+    def analyze_duplicates(self, strategy: str = "keep_best", limit: int = 120) -> dict[str, Any]:
+        """Group duplicate items by canonical 32-hex MD5 media_key and pick 1 copy to keep per group."""
+        with self.lock:
+            buckets: dict[str, list[dict[str, Any]]] = {}
+            for it in self.items:
+                key = (it.get("media_key") or "").lower()
+                if not key:
+                    continue
+                buckets.setdefault(key, []).append(it)
+
+            dup_groups: list[dict[str, Any]] = []
+            redundant_ids: list[str] = []
+            redundant_bytes = 0
+            total_items = 0
+
+            def keep_sort_key(x: dict[str, Any]) -> tuple[Any, ...]:
+                is_fav = 1 if x.get("media_key") in self.favorites else 0
+                is_ori = 1 if x.get("quality") == "ori" else 0
+                if strategy == "keep_oldest":
+                    return (is_fav, is_ori, -x.get("mtime", 0.0), x.get("size", 0))
+                if strategy == "keep_newest":
+                    return (is_fav, x.get("mtime", 0.0), is_ori, x.get("size", 0))
+                # keep_best: Favorited first, then Ori, then largest original size, then newest
+                return (is_fav, is_ori, x.get("size", 0), x.get("mtime", 0.0))
+
+            for key, group_items in buckets.items():
+                if len(group_items) < 2:
+                    continue
+                ordered = sorted(group_items, key=keep_sort_key, reverse=True)
+                keep_item = ordered[0]
+                remove_items = ordered[1:]
+                save_bytes = sum(x.get("total_size", x.get("size", 0)) for x in remove_items)
+
+                total_items += len(ordered)
+                redundant_bytes += save_bytes
+                redundant_ids.extend(x["id"] for x in remove_items)
+
+                dup_groups.append({
+                    "media_key": key,
+                    "media_type": keep_item["media_type"],
+                    "count": len(ordered),
+                    "save_bytes": save_bytes,
+                    "keep": {
+                        "id": keep_item["id"],
+                        "filename": keep_item["filename"],
+                        "month": keep_item["month"],
+                        "quality": keep_item["quality"],
+                        "size": keep_item["size"],
+                        "total_size": keep_item["total_size"],
+                        "rel_path": keep_item["rel_path"],
+                    },
+                    "remove": [
+                        {
+                            "id": r["id"],
+                            "filename": r["filename"],
+                            "month": r["month"],
+                            "quality": r["quality"],
+                            "size": r["size"],
+                            "total_size": r["total_size"],
+                            "rel_path": r["rel_path"],
+                        }
+                        for r in remove_items
+                    ],
+                })
+
+            dup_groups.sort(key=lambda g: g["save_bytes"], reverse=True)
+            return {
+                "strategy": strategy,
+                "group_count": len(dup_groups),
+                "total_items": total_items,
+                "redundant_count": len(redundant_ids),
+                "redundant_bytes": redundant_bytes,
+                "redundant_ids": redundant_ids,
+                "preview_groups": dup_groups[:limit],
+            }
+
+    def _recompute_groups_locked(self) -> None:
+        key_counts: dict[str, int] = {}
+        for it in self.items:
+            mk = (it.get("media_key") or "").lower()
+            if mk:
+                key_counts[mk] = key_counts.get(mk, 0) + 1
+        for it in self.items:
+            mk = (it.get("media_key") or "").lower()
+            it["is_duplicate"] = key_counts.get(mk, 0) > 1
+
+        by_sid: dict[str, list[dict[str, Any]]] = {}
+        for it in self.items:
+            by_sid.setdefault(it["source_id"], []).append(it)
+
+        new_groups: list[dict[str, Any]] = []
+        for g in self.groups:
+            sid = g["source_id"]
+            g_items = by_sid.get(sid, [])
+            if not g_items:
+                continue
+            g["item_count"] = len(g_items)
+            g["image_count"] = sum(1 for x in g_items if x["media_type"] == "image")
+            g["video_count"] = sum(1 for x in g_items if x["media_type"] == "video")
+            g["total_bytes"] = sum(x["total_size"] for x in g_items)
+            g["latest_mtime"] = max(x["mtime"] for x in g_items)
+            new_groups.append(g)
+
+        new_groups.sort(key=lambda x: (x["type"] == "unassigned", -x["total_bytes"]))
+        self.groups = new_groups
+        self.group_by_id = {g["source_id"]: g for g in new_groups}
+        self.months = sorted({it["month"] for it in self.items}, reverse=True)
+        self.stats = {
+            "item_count": len(self.items),
+            "file_count": sum(1 + len(x.get("linked_thumbs", [])) for x in self.items),
+            "total_bytes": sum(x["total_size"] for x in self.items),
+            "image_count": sum(1 for x in self.items if x["media_type"] == "image"),
+            "video_count": sum(1 for x in self.items if x["media_type"] == "video"),
+            "duplicate_count": sum(1 for x in self.items if x.get("is_duplicate")),
+        }
+
+
+def _extract_video_first_frame_ffmpeg(video_path: Path, media_key: str) -> Path | None:
+    """If ffmpeg is installed, extract and cache the first frame JPEG of a video."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    cache_dir = DATA_DIR / "video_thumbs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out_jpg = cache_dir / f"{media_key}.jpg"
+    if out_jpg.is_file() and out_jpg.stat().st_size > 0:
+        return out_jpg
+    try:
+        subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-ss",
+                "0.1",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=320:-1",
+                "-q:v",
+                "5",
+                str(out_jpg),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            check=False,
+        )
+        if out_jpg.is_file() and out_jpg.stat().st_size > 0:
+            return out_jpg
+    except Exception:
+        pass
+    return None
+
+
+def _svg_avatar(name: str, stype: str) -> bytes:
+    label = (name or "?").strip()[:2]
+    digest = hashlib.md5((name + stype).encode("utf-8")).hexdigest()
+    palettes = [
+        ("#38bdf8", "#2563eb"),
+        ("#f472b6", "#9333ea"),
+        ("#34d399", "#059669"),
+        ("#fb923c", "#dc2626"),
+        ("#a78bfa", "#4f46e5"),
+        ("#fbbf24", "#d97706"),
+    ]
+    c1, c2 = palettes[int(digest[:2], 16) % len(palettes)]
+    if stype == "unassigned":
+        c1, c2 = ("#64748b", "#334155")
+        label = "?"
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="{c1}"/><stop offset="100%" stop-color="{c2}"/>
+  </linearGradient></defs>
+  <rect width="96" height="96" rx="22" fill="url(#g)"/>
+  <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle"
+        fill="#ffffff" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="34" font-weight="700">{label}</text>
+</svg>"""
+    return svg.encode("utf-8")
+
+
+def make_handler(state: AppState):
+    class CleanerHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            # Keep console clean unless debug env is enabled
+            if os.environ.get("QQ_CLEANER_DEBUG"):
+                super().log_message(format, *args)
+
+        def _send_json(self, payload: Any, status: int = 200) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
+        def _serve_file_with_range(self, file_path: Path, content_type: str) -> None:
+            if not file_path.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+                return
+            size = file_path.stat().st_size
+            range_header = self.headers.get("Range")
+            if range_header and range_header.startswith("bytes="):
+                try:
+                    spec = range_header.replace("bytes=", "").split(",")[0].strip()
+                    start_s, end_s = spec.split("-", 1)
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else size - 1
+                    end = min(end, size - 1)
+                    if start > end or start < 0:
+                        self.send_error(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        return
+                    length = end - start + 1
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    with file_path.open("rb") as fh:
+                        fh.seek(start)
+                        remaining = length
+                        while remaining > 0:
+                            chunk = fh.read(min(65536, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                    return
+                except Exception:
+                    pass
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with file_path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if path == "/api/accounts":
+                custom_base = (qs.get("base") or [""])[0]
+                accounts = detect_qqnt_accounts(custom_base or None)
+                self._send_json({"accounts": accounts})
+                return
+
+            if path == "/api/state":
+                self._send_json(state.summary())
+                return
+
+            if path == "/api/items":
+                self._send_json(state.query_items(qs))
+                return
+
+            if path == "/api/duplicates":
+                strategy = (qs.get("strategy") or ["keep_best"])[0]
+                limit = min(300, max(20, int((qs.get("limit") or ["120"])[0] or 120)))
+                self._send_json(state.analyze_duplicates(strategy=strategy, limit=limit))
+                return
+
+            if path == "/api/sessions":
+                self._send_json(state.query_sessions(qs))
+                return
+
+            if path == "/api/junk":
+                self._send_json(state.inspect_junk_caches())
+                return
+
+            if path == "/api/features":
+                sync = (qs.get("sync") or ["0"])[0] == "1"
+                self._send_json(state.get_feature_status(sync=sync))
+                return
+
+            if path == "/api/ai/status":
+                with state.lock:
+                    items_ref = list(state.items)
+                self._send_json(state.ai_engine.status(items_ref))
+                return
+
+            if path == "/api/ai/query":
+                preset = (qs.get("preset") or ["beauty"])[0]
+                custom_q = (qs.get("q") or [""])[0]
+                threshold = max(0.1, min(0.99, float((qs.get("threshold") or ["0.65"])[0] or 0.65)))
+                page = max(1, int((qs.get("page") or ["1"])[0] or 1))
+                page_size = min(200, max(10, int((qs.get("page_size") or ["60"])[0] or 60)))
+                with state.lock:
+                    items_ref = list(state.items)
+                    favs = set(state.favorites)
+                try:
+                    res = state.ai_engine.query(
+                        items=items_ref,
+                        preset=preset,
+                        custom_query=custom_q,
+                        threshold=threshold,
+                        page=page,
+                        page_size=page_size,
+                    )
+                    for it in res["items"]:
+                        it["has_thumb"] = bool(it.get("thumb_path"))
+                        it["is_video_file"] = bool(it.get("is_video_file", it["media_type"] == "video"))
+                        it["is_favorite"] = it.get("media_key") in favs
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
+                return
+
+            if path == "/api/media":
+                item_id = (qs.get("id") or [""])[0]
+                variant = (qs.get("variant") or ["ori"])[0]
+                with state.lock:
+                    it = state.item_by_id.get(item_id)
+                    nt_data_dir = state.nt_data_dir
+                if not it or not nt_data_dir:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                if variant == "thumb" and it["media_type"] == "video" and not it.get("thumb_path"):
+                    vid_path = Path(it["path"])
+                    if is_path_within(vid_path, Path(nt_data_dir)):
+                        cached_jpg = _extract_video_first_frame_ffmpeg(vid_path, it["media_key"])
+                        if cached_jpg:
+                            self._serve_file_with_range(cached_jpg, "image/jpeg")
+                            return
+                    self.send_response(HTTPStatus.NO_CONTENT)
+                    self.end_headers()
+                    return
+                target = Path(it["thumb_path"] if (variant == "thumb" and it.get("thumb_path")) else it["path"])
+                if not is_path_within(target, Path(nt_data_dir)):
+                    self.send_error(HTTPStatus.FORBIDDEN)
+                    return
+                ctype, _ = mimetypes.guess_type(str(target))
+                if not ctype:
+                    ctype = detect_image_mime(target) if it["media_type"] == "image" else "video/mp4"
+                self._serve_file_with_range(target, ctype)
+                return
+
+            if path == "/api/avatar":
+                sid = (qs.get("source_id") or [""])[0]
+                with state.lock:
+                    grp = state.group_by_id.get(sid)
+                if grp and grp.get("avatar_path"):
+                    ap = Path(grp["avatar_path"])
+                    if ap.is_file():
+                        self._serve_file_with_range(ap, detect_image_mime(ap))
+                        return
+                name = grp["display_name"] if grp else "?"
+                stype = grp["type"] if grp else "unassigned"
+                svg = _svg_avatar(name, stype)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(svg)))
+                self.end_headers()
+                self.wfile.write(svg)
+                return
+
+            if path == "/api/export-template":
+                template = {
+                    "sources": [
+                        {
+                            "type": "friend",
+                            "uin": "123456789",
+                            "nickname": "好友原昵称",
+                            "remark": "我的备注名",
+                            "category": "我的好友",
+                            "avatar_path": "",
+                        },
+                        {
+                            "type": "group",
+                            "uin": "987654321",
+                            "nickname": "示例群名称",
+                            "remark": "群备注名",
+                            "member_count": 120,
+                            "avatar_path": "",
+                        },
+                    ],
+                    "media_links": [
+                        {
+                            "media_key": "c834c004fdaf129e12f9b32da60a83a4",
+                            "type": "friend",
+                            "uin": "123456789",
+                            "sender_name": "我的备注名",
+                        }
+                    ],
+                }
+                body = json.dumps(template, ensure_ascii=False, indent=2).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="qq_source_mapping_template.json"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            # Serve static frontend files
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            static_file = (WEB_DIR / rel).resolve()
+            if not str(static_file).startswith(str(WEB_DIR.resolve())) or not static_file.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            ctype, _ = mimetypes.guess_type(str(static_file))
+            if static_file.suffix == ".js":
+                ctype = "application/javascript; charset=utf-8"
+            elif static_file.suffix == ".css":
+                ctype = "text/css; charset=utf-8"
+            elif static_file.suffix == ".html":
+                ctype = "text/html; charset=utf-8"
+            self._serve_file_with_range(static_file, ctype or "application/octet-stream")
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json({"error": f"无效的 JSON 请求体: {exc}"}, status=400)
+                return
+
+            if path == "/api/scan":
+                account_dir = (body.get("account_dir") or "").strip()
+                if not account_dir:
+                    self._send_json({"error": "请先选择或填写 QQNT 账号目录"}, status=400)
+                    return
+                try:
+                    summary = state.scan(
+                        account_dir=account_dir,
+                        decrypted_db_dir=(body.get("decrypted_db_dir") or "").strip(),
+                        mapping_json_path=(body.get("mapping_json_path") or "").strip(),
+                        include_emoji=bool(body.get("include_emoji", False)),
+                        include_file_media=bool(body.get("include_file_media", False)),
+                        merge_thumbs=bool(body.get("merge_thumbs", True)),
+                        is_demo=False,
+                    )
+                    self._send_json(summary)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/demo":
+                try:
+                    info = generate_demo_qqnt_dataset(DEMO_DIR)
+                    summary = state.scan(
+                        account_dir=info["account_dir"],
+                        decrypted_db_dir=info["nt_db_dir"],
+                        merge_thumbs=True,
+                        is_demo=True,
+                    )
+                    self._send_json(summary)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
+                return
+
+            if path == "/api/delete":
+                item_ids = body.get("item_ids") or []
+                if not isinstance(item_ids, list) or not item_ids:
+                    self._send_json({"error": "未选择任何要清理的文件"}, status=400)
+                    return
+                try:
+                    res = state.delete_items(
+                        item_ids=[str(x) for x in item_ids],
+                        include_thumbs=bool(body.get("include_thumbs", True)),
+                        permanent=bool(body.get("permanent", False)),
+                        skip_favorites=bool(body.get("skip_favorites", True)),
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/favorite":
+                item_ids = body.get("item_ids") or []
+                favorite = bool(body.get("favorite", True))
+                if not isinstance(item_ids, list) or not item_ids:
+                    self._send_json({"error": "未选择要收藏的文件"}, status=400)
+                    return
+                res = state.set_favorites([str(x) for x in item_ids], favorite=favorite)
+                self._send_json(res)
+                return
+
+            if path == "/api/reveal":
+                item_id = str(body.get("item_id") or "")
+                with state.lock:
+                    it = state.item_by_id.get(item_id)
+                    nt_data_dir = state.nt_data_dir
+                if not it or not nt_data_dir:
+                    self._send_json({"error": "文件未找到"}, status=404)
+                    return
+                target = Path(it["path"])
+                if not is_path_within(target, Path(nt_data_dir)) or not target.exists():
+                    self._send_json({"error": "文件不存在或超出安全边界"}, status=403)
+                    return
+                if os.name == "nt":
+                    subprocess.Popen(["explorer", f"/select,{target}"])
+                self._send_json({"ok": True, "path": str(target)})
+                return
+
+            if path == "/api/pick-folder":
+                try:
+                    import tkinter as tk
+                    from tkinter import filedialog
+
+                    root = tk.Tk()
+                    root.withdraw()
+                    root.attributes("-topmost", True)
+                    selected = filedialog.askdirectory(title="选择包含从 QQ 另存的图片/视频的文件夹")
+                    root.destroy()
+                    self._send_json({"folder_path": selected or ""})
+                except Exception as exc:
+                    self._send_json({"error": f"打开文件夹选择器失败：{exc}"}, status=500)
+                return
+
+            if path == "/api/match-folder":
+                folder_path = (body.get("folder_path") or "").strip()
+                if not folder_path:
+                    self._send_json({"error": "请先选择或填写文件夹路径"}, status=400)
+                    return
+                with state.lock:
+                    items_snapshot = list(state.items)
+                if not items_snapshot:
+                    self._send_json({"error": "请先扫描 QQNT 目录"}, status=400)
+                    return
+                try:
+                    res = match_folder_against_items(folder_path, items_snapshot)
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/match-files":
+                import base64
+
+                files_payload = body.get("files") or []
+                if not isinstance(files_payload, list) or not files_payload:
+                    self._send_json({"error": "未提供任何待反查文件"}, status=400)
+                    return
+                sample_keys: set[str] = set()
+                sample_sizes: set[int] = set()
+                for entry in files_payload:
+                    fname = str(entry.get("name") or "")
+                    if fname:
+                        fk = extract_media_key(fname)
+                        if len(fk) == 32:
+                            sample_keys.add(fk)
+                    b64 = entry.get("content_base64")
+                    if b64:
+                        try:
+                            raw = base64.b64decode(b64)
+                            sample_sizes.add(len(raw))
+                            sample_keys.add(compute_bytes_md5(raw))
+                        except Exception:
+                            pass
+                with state.lock:
+                    items_snapshot = list(state.items)
+                res = match_keys_against_items(
+                    sample_keys=sample_keys,
+                    items=items_snapshot,
+                    sample_sizes=sample_sizes,
+                    sample_count=len(files_payload),
+                )
+                self._send_json(res)
+                return
+
+            if path == "/api/assign-group":
+                item_ids = body.get("item_ids") or []
+                name = str(body.get("name") or "").strip()
+                gtype = str(body.get("type") or "group")
+                remark = str(body.get("remark") or "")
+                if not item_ids or not name:
+                    self._send_json({"error": "请提供命中的文件与分组名称"}, status=400)
+                    return
+                try:
+                    res = state.assign_items_to_group(
+                        item_ids=[str(x) for x in item_ids],
+                        name=name,
+                        group_type=gtype,
+                        remark=remark,
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/clean-junk":
+                keys = body.get("keys") or []
+                permanent = bool(body.get("permanent", False))
+                if not isinstance(keys, list) or not keys:
+                    self._send_json({"error": "请选择要清理的缓存项"}, status=400)
+                    return
+                try:
+                    res = state.clean_junk_caches([str(k) for k in keys], permanent=permanent)
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/ai/start":
+                with state.lock:
+                    acc_dir = state.account_dir
+                    items_ref = list(state.items)
+                if not acc_dir or not items_ref:
+                    self._send_json({"error": "请先扫描 QQNT 目录"}, status=400)
+                    return
+                res = state.ai_engine.start_indexing(acc_dir, items_ref)
+                self._send_json(res)
+                return
+
+            if path == "/api/ai/stop":
+                state.ai_engine.stop_indexing()
+                with state.lock:
+                    items_ref = list(state.items)
+                self._send_json(state.ai_engine.status(items_ref))
+                return
+
+            self._send_json({"error": "Not found"}, status=404)
+
+    return CleanerHandler
+
+
+def create_server(host: str = "127.0.0.1", port: int = 18765) -> tuple[ThreadingHTTPServer, AppState]:
+    state = AppState()
+    if port == 0:
+        server = ThreadingHTTPServer((host, 0), make_handler(state))
+        return server, state
+    last_err: OSError | None = None
+    for candidate in range(port, port + 20):
+        try:
+            server = ThreadingHTTPServer((host, candidate), make_handler(state))
+            return server, state
+        except OSError as exc:
+            last_err = exc
+    raise last_err or OSError(f"无法绑定端口 {port}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="QQNT 图片视频分组清理工具")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=18765)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+
+    server, _state = create_server(args.host, args.port)
+    actual_port = server.server_address[1]
+    url = f"http://{args.host}:{actual_port}"
+    print(f"QQMediaCleaner 已启动: {url}")
+    if not args.no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n正在关闭服务...")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+# Core media scanner, dedup, session clustering & safe recycle-bin cleaner
+# use ONLY Python 3.10+ standard library (zero required dependencies).
+#
+# Optional packages below enable the built-in offline AI visual clustering
+# (CLIP ONNX zero-shot beauty/portrait/anime/pet/food/scenery grouping):
+Pillow>=10.0.0
+numpy>=1.26.0
+onnxruntime>=1.18.0
+tokenizers>=0.19.0

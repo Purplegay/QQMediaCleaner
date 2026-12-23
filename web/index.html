@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QQNT 图片视频分组清理器</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">Q</div>
+        <div>
+          <h1>QQNT 图片视频清理器</h1>
+          <p class="subtitle">按好友 / 群聊（头像 · 备注 · 昵称）智能分组整理与安全清理</p>
+        </div>
+      </div>
+
+      <div class="topbar-stats" id="topStats">
+        <div class="stat-pill">
+          <span class="label">总占用</span>
+          <strong id="statTotalSize">0 B</strong>
+        </div>
+        <div class="stat-pill">
+          <span class="label">图片</span>
+          <strong id="statImageCount">0</strong>
+        </div>
+        <div class="stat-pill">
+          <span class="label">视频</span>
+          <strong id="statVideoCount">0</strong>
+        </div>
+        <div class="stat-pill">
+          <span class="label">来源分组</span>
+          <strong id="statGroupCount">0</strong>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn btn-warning" id="btnAutoDedup">一键自动去重</button>
+        <button class="btn btn-secondary" id="btnJunkClean">清理日志/缓存</button>
+        <button class="btn btn-accent" id="btnBatchMatch">MD5 批量反查</button>
+        <button class="btn btn-secondary" id="btnDemo">演示数据</button>
+        <button class="btn btn-primary" id="btnConfig">数据源配置</button>
+      </div>
+    </header>
+
+    <!-- 诊断横幅 -->
+    <div class="banner hidden" id="diagBanner">
+      <div class="banner-text" id="diagBannerText"></div>
+      <div class="banner-actions">
+        <button class="btn btn-sm btn-secondary" id="btnBannerConfig">配置解密库 / JSON</button>
+        <button class="btn btn-sm btn-primary" id="btnBannerDemo">体验演示数据</button>
+      </div>
+    </div>
+
+    <!-- 主体双栏 -->
+    <div class="workspace">
+      <!-- 左侧：好友 / 群聊分组栏 -->
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <div class="view-mode-switch" id="sidebarModeTabs">
+            <button class="mode-btn active" data-mode="source">好友/群</button>
+            <button class="mode-btn" data-mode="ai">AI 聚拢</button>
+            <button class="mode-btn" data-mode="feature">智能特征</button>
+            <button class="mode-btn" data-mode="session">连发会话</button>
+            <button class="mode-btn" data-mode="month">按月份</button>
+          </div>
+          <div class="tabs" id="groupTypeTabs">
+            <button class="tab active" data-type="all">全部</button>
+            <button class="tab" data-type="friend">好友</button>
+            <button class="tab" data-type="group">群聊</button>
+            <button class="tab" data-type="unassigned">未归属</button>
+          </div>
+          <input
+            type="search"
+            id="groupSearchInput"
+            class="input"
+            placeholder="搜索备注、昵称、群名或 QQ 号..."
+          />
+        </div>
+
+        <div class="group-list" id="groupList">
+          <div class="empty-hint">请先扫描本机 QQNT 目录或点击右上角「加载演示数据」</div>
+        </div>
+      </aside>
+
+      <!-- 右侧：媒体内容区 -->
+      <main class="main-panel">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <select id="filterMediaType" class="select">
+              <option value="all">全部类型</option>
+              <option value="image">仅图片</option>
+              <option value="video">仅视频</option>
+            </select>
+
+            <select id="filterMonth" class="select">
+              <option value="all">全部月份</option>
+            </select>
+
+            <select id="filterMinMb" class="select">
+              <option value="0">不限大小</option>
+              <option value="0.5">大于 500 KB</option>
+              <option value="1">大于 1 MB</option>
+              <option value="5">大于 5 MB</option>
+              <option value="20">大于 20 MB</option>
+            </select>
+
+            <select id="filterSort" class="select">
+              <option value="time_desc">最新优先</option>
+              <option value="size_desc">体积最大优先</option>
+              <option value="size_asc">体积最小优先</option>
+              <option value="time_asc">最早优先</option>
+            </select>
+
+            <label class="checkbox-inline">
+              <input type="checkbox" id="filterOnlyDup" />
+              <span>仅重复</span>
+            </label>
+
+            <label class="checkbox-inline" style="color:#fbbf24;">
+              <input type="checkbox" id="filterOnlyFav" />
+              <span>★ 仅收藏</span>
+            </label>
+          </div>
+
+          <div class="toolbar-right">
+            <input type="search" id="itemSearchInput" class="input input-sm" placeholder="筛选文件名 / 发送者..." />
+            <button class="btn btn-sm btn-secondary" id="btnSelectPage">全选本页</button>
+            <button class="btn btn-sm btn-secondary" id="btnSelectAllFiltered">全选当前筛选</button>
+            <button class="btn btn-sm btn-ghost" id="btnClearSelect">清空选择</button>
+          </div>
+        </div>
+
+        <!-- AI 视觉聚拢控制条（仅在 ai 视角显示） -->
+        <div class="toolbar hidden" id="aiToolbar">
+          <div class="toolbar-left">
+            <label class="checkbox-inline" style="gap:10px;">
+              <span>置信度阈值：<strong id="aiThresholdVal">65%</strong></span>
+              <input type="range" id="aiThresholdRange" min="40" max="95" step="5" value="65" style="width:140px;" />
+            </label>
+            <input type="search" id="aiCustomQuery" class="input input-sm" style="width:200px;" placeholder="自定义搜图（如：自拍/猫/游戏）..." />
+            <button class="btn btn-sm btn-primary" id="btnAiRunQuery">聚拢</button>
+          </div>
+          <div class="toolbar-right">
+            <button class="btn btn-sm btn-secondary" id="btnAiSelectPage">全选本页</button>
+            <button class="btn btn-sm btn-secondary" id="btnAiSelectAll">全选全部命中</button>
+            <button class="btn btn-sm btn-warning" id="btnAiFavAll">★ 收藏当前命中</button>
+          </div>
+        </div>
+
+        <!-- 连发会话筛选条（仅在 session 视角显示） -->
+        <div class="toolbar hidden" id="sessionToolbar">
+          <div class="toolbar-left">
+            <select id="sessGapMinutes" class="select">
+              <option value="2">2 分钟内视为同一波</option>
+              <option value="5" selected>5 分钟内视为同一波（推荐）</option>
+              <option value="15">15 分钟内视为同一波</option>
+              <option value="60">1 小时内视为同一波</option>
+            </select>
+            <select id="sessMinCount" class="select">
+              <option value="2" selected>至少 2 项</option>
+              <option value="5">至少 5 项</option>
+              <option value="10">至少 10 项</option>
+              <option value="1">包含单张</option>
+            </select>
+            <select id="sessSort" class="select">
+              <option value="size_desc" selected>占空间最大优先</option>
+              <option value="count_desc">文件数量最多优先</option>
+              <option value="time_desc">最新时间优先</option>
+            </select>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="sessOnlyUnassigned" checked />
+              <span>仅看未归类</span>
+            </label>
+          </div>
+          <div class="toolbar-right">
+            <span class="muted" id="sessSummaryMeta">0 组会话</span>
+          </div>
+        </div>
+
+        <!-- 当前分组信息头 -->
+        <div class="active-group-bar" id="activeGroupBar">
+          <span id="activeGroupTitle">全部来源</span>
+          <span class="muted" id="activeGroupMeta">0 项 · 0 B</span>
+        </div>
+
+        <!-- 媒体卡片网格 -->
+        <div class="media-grid" id="mediaGrid"></div>
+
+        <!-- 连发会话卡片列表 -->
+        <div class="session-list hidden" id="sessionList"></div>
+
+        <!-- 分页 -->
+        <div class="pagination hidden" id="pagination">
+          <button class="btn btn-sm btn-secondary" id="btnPrevPage">上一页</button>
+          <span id="pageInfo">第 1 / 1 页</span>
+          <button class="btn btn-sm btn-secondary" id="btnNextPage">下一页</button>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- 底部浮动清理操作栏 -->
+  <div class="action-bar hidden" id="actionBar">
+    <div class="action-bar-info">
+      已选 <strong id="selectedCount">0</strong> 项 · 预计释放 <strong id="selectedBytes">0 B</strong>
+    </div>
+    <div class="action-bar-controls">
+      <label class="checkbox-inline">
+        <input type="checkbox" id="chkIncludeThumbs" checked />
+        <span>连带清理缩略图</span>
+      </label>
+      <button class="btn btn-secondary" id="btnFavSelected">★ 收藏所选</button>
+      <button class="btn btn-danger-soft" id="btnDeleteRecycle">移入回收站（安全）</button>
+      <button class="btn btn-danger" id="btnDeletePermanent">彻底删除</button>
+    </div>
+  </div>
+
+  <!-- 数据源配置弹窗 -->
+  <div class="modal-backdrop hidden" id="configModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>数据源配置（QQNT 9.9.x）</h2>
+        <button class="icon-btn" id="btnCloseConfig">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>自动发现的本机 QQNT 账号</label>
+          <select id="cfgAccountSelect" class="select full-width"></select>
+        </div>
+
+        <div class="form-group">
+          <label>QQNT 账号目录（包含 nt_qq 文件夹）</label>
+          <input type="text" id="cfgAccountDir" class="input full-width" placeholder="例如：C:\Users\admin\Documents\Tencent Files\123456789" />
+        </div>
+
+        <div class="form-group">
+          <label>已解密 SQLite 数据库目录（可选，用于精确关联头像/备注/昵称/群）</label>
+          <input type="text" id="cfgDecryptedDbDir" class="input full-width" placeholder="例如：D:\qq_decrypted_db（含明文 nt_msg.db / profile_info.db / group_info.db）" />
+          <div class="form-hint">若目录内本身已是明文 SQLite 库，将自动识别；加密库不会尝试破解。</div>
+        </div>
+
+        <div class="form-group">
+          <label>
+            自定义来源映射 JSON 文件（可选）
+            <a href="/api/export-template" class="link-inline" download>下载标准 JSON 模板</a>
+          </label>
+          <input type="text" id="cfgMappingJson" class="input full-width" placeholder="例如：D:\qq_mapping.json" />
+        </div>
+
+        <div class="form-row">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="cfgMergeThumbs" checked />
+            <span>合并原图与缩略图（推荐）</span>
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="cfgIncludeEmoji" />
+            <span>包含表情缓存 (Emoji)</span>
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="cfgIncludeFile" />
+            <span>包含聊天文件图片/视频 (File)</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnCancelConfig">取消</button>
+        <button class="btn btn-primary" id="btnStartScan">开始扫描</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 预览灯箱弹窗 -->
+  <div class="modal-backdrop hidden" id="previewModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="previewTitle">媒体预览</h2>
+        <button class="icon-btn" id="btnClosePreview">✕</button>
+      </div>
+      <div class="preview-layout">
+        <div class="preview-stage" id="previewStage"></div>
+        <div class="preview-meta" id="previewMeta"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 一键自动去重弹窗 -->
+  <div class="modal-backdrop hidden" id="dedupModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2>一键自动去重（按 MD5 精准识别重复副本）</h2>
+        <button class="icon-btn" id="btnCloseDedup">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="dedup-top-bar">
+          <div id="dedupSummaryText" class="match-summary">正在分析重复文件...</div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="font-size:12px;color:var(--text-muted);">保留策略</label>
+            <select id="dedupStrategy" class="select">
+              <option value="keep_best">保留最优原图（推荐：原图优先 &gt; 体积最大 &gt; 最新）</option>
+              <option value="keep_newest">保留最新修改的 1 份</option>
+              <option value="keep_oldest">保留最早出现的 1 份</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="dedup-list" id="dedupList"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnDedupSelectOnly">仅勾选多余副本</button>
+        <button class="btn btn-danger-soft" id="btnDedupRecycle">多余副本移入回收站（安全）</button>
+        <button class="btn btn-danger" id="btnDedupPermanent">多余副本彻底物理删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MD5 批量反查根除弹窗 -->
+  <div class="modal-backdrop hidden" id="batchMatchModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>MD5 批量反查与物理根除（联动 QQ）</h2>
+        <button class="icon-btn" id="btnCloseBatchMatch">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-hint" style="line-height:1.6;">
+          在 QQ 某个群或好友的「聊天记录 → 图片与视频」中多选「另存为」到任意临时文件夹，在此选择该文件夹，即可批量反查 <code>nt_data</code> 中所有对应的原图、缩略图与重复副本，一键物理根除或归类分组。
+        </div>
+
+        <div class="form-group">
+          <label>方式一：选择整个文件夹批量反查（支持成百上千个文件 / 大视频）</label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="batchFolderInput" class="input" style="flex:1;" placeholder="选择或粘贴从 QQ 另存出来的文件夹路径" />
+            <button class="btn btn-secondary" id="btnPickFolder">选择文件夹</button>
+            <button class="btn btn-primary" id="btnRunFolderMatch">开始反查</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>方式二：直接拖入多个图片 / 视频文件</label>
+          <div class="drop-zone" id="batchDropZone">
+            <div>将多个图片或视频拖到这里，或点击选择文件</div>
+            <input type="file" id="batchFileInput" multiple accept="image/*,video/*" class="hidden" />
+          </div>
+        </div>
+
+        <div class="match-result hidden" id="batchMatchResult">
+          <div class="match-summary" id="batchMatchSummary"></div>
+          <div class="form-row" style="margin-top:10px;align-items:center;">
+            <select id="batchAssignType" class="select">
+              <option value="group">归类为群聊</option>
+              <option value="friend">归类为好友</option>
+            </select>
+            <input type="text" id="batchAssignName" class="input" style="flex:1;" placeholder="输入群名称或好友备注（可选，用于归类）" />
+            <button class="btn btn-secondary btn-sm" id="btnBatchAssign">归类到左侧分组</button>
+          </div>
+          <div class="form-row" style="margin-top:12px;justify-content:flex-end;">
+            <button class="btn btn-secondary" id="btnBatchSelectOnly">选中命中项去查看</button>
+            <button class="btn btn-danger-soft" id="btnBatchRecycle">命中项移入回收站</button>
+            <button class="btn btn-danger" id="btnBatchPermanent">命中项彻底物理根除</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 快速整叠归类弹窗 -->
+  <div class="modal-backdrop hidden" id="assignModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>整叠归类到好友 / 群分组</h2>
+        <button class="icon-btn" id="btnCloseAssign">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-hint" id="assignCountHint">将把选中的会话文件归类并自动保存到本地（重启不丢失）。</div>
+        <div class="form-group">
+          <label>类型</label>
+          <select id="assignType" class="select full-width">
+            <option value="group">群聊</option>
+            <option value="friend">好友</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>群名称 / 好友昵称（或直接从已有分组点选）</label>
+          <input type="text" id="assignName" class="input full-width" placeholder="例如：摸鱼吹水群 / 广告群 / 小明" />
+          <div class="quick-chips" id="assignQuickChips"></div>
+        </div>
+        <div class="form-group">
+          <label>备注名（可选，优先显示）</label>
+          <input type="text" id="assignRemark" class="input full-width" placeholder="可选填写你的备注" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnCancelAssign">取消</button>
+        <button class="btn btn-primary" id="btnConfirmAssign">确认归类</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 清理日志与临时缓存弹窗 -->
+  <div class="modal-backdrop hidden" id="junkModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>清理 QQ 日志与临时缓存（安全可删）</h2>
+        <button class="icon-btn" id="btnCloseJunk">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-hint">仅扫描纯运行日志（<code>nt_data/log</code>）与长图切片临时缓存（<code>nt_temp</code>），绝不触碰聊天数据库和图片本体。</div>
+        <div id="junkList" style="display:flex;flex-direction:column;gap:10px;"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-danger-soft" id="btnJunkRecycle">移入回收站</button>
+        <button class="btn btn-danger" id="btnJunkPermanent">彻底物理删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知 -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

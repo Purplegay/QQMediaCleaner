@@ -1,0 +1,486 @@
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32).reshape(1, 3, 1, 1)
+CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32).reshape(1, 3, 1, 1)
+
+PRESETS: dict[str, dict[str, Any]] = {
+    "beauty": {
+        "label": "美女 / 人像写真",
+        "positive": [
+            "a photo of a beautiful young woman",
+            "portrait photography of a pretty Asian woman",
+            "a female selfie photo of a young girl",
+            "a fashion portrait of a stylish woman",
+            "a cosplay photo of a pretty young woman",
+        ],
+        "negative": [
+            "a computer screenshot of chat messages or text",
+            "a funny internet meme sticker with text",
+            "a photo of a man or male portrait",
+            "a photo of food or meal on a table",
+            "a photo of a cat or dog pet",
+            "a landscape scenery or building without people",
+            "a document, receipt, QR code, or chart",
+            "a video game screenshot or software UI",
+            "an anime cartoon illustration drawing",
+        ],
+    },
+    "anime": {
+        "label": "二次元 / 动漫插画",
+        "positive": [
+            "an anime illustration of a cute anime girl",
+            "japanese manga or anime character artwork",
+            "digital anime fanart illustration",
+        ],
+        "negative": [
+            "a real life photograph of a person",
+            "a computer screenshot of text or chat UI",
+            "a photo of food or scenery",
+            "a document or chart",
+        ],
+    },
+    "pet": {
+        "label": "萌宠 / 猫猫狗狗",
+        "positive": [
+            "a cute photo of a cat or kitten",
+            "a cute photo of a dog or puppy",
+        ],
+        "negative": [
+            "a photo of a person",
+            "a computer screenshot of text",
+            "a photo of food",
+            "a landscape without animals",
+        ],
+    },
+    "food": {
+        "label": "美食 / 餐饮",
+        "positive": [
+            "a delicious photo of food, meal, dessert, or restaurant dish",
+            "a close-up photo of drinks, coffee, or snacks",
+        ],
+        "negative": [
+            "a photo of a person",
+            "a computer screenshot of text",
+            "a landscape photo",
+            "an anime illustration",
+        ],
+    },
+    "scenery": {
+        "label": "风景 / 旅行建筑",
+        "positive": [
+            "a beautiful landscape photograph of mountains, sea, sky, or sunset",
+            "travel photography of city skyline or architecture",
+        ],
+        "negative": [
+            "a selfie portrait of a person",
+            "a computer screenshot of text",
+            "a photo of food",
+            "an internet meme",
+        ],
+    },
+    "screenshot": {
+        "label": "聊天截图 / 文字文档",
+        "positive": [
+            "a computer or phone screenshot of text, chat window, or software UI",
+            "a photo of a document, code editor, table, or QR code",
+        ],
+        "negative": [
+            "a real life portrait photo of a person",
+            "a landscape nature photo",
+            "a photo of food",
+            "an anime character artwork",
+        ],
+    },
+}
+
+ZH_HINT_MAP = {
+    "美女": "a photo of a beautiful young woman portrait",
+    "小姐姐": "a photo of a pretty young Asian woman",
+    "自拍": "a female selfie portrait photo",
+    "写真": "fashion portrait photography of a young woman",
+    "二次元": "an anime character illustration artwork",
+    "动漫": "japanese anime illustration drawing",
+    "猫": "a cute photo of a cat",
+    "狗": "a cute photo of a dog",
+    "宠物": "a cute photo of a pet animal",
+    "美食": "a photo of delicious food dish",
+    "风景": "a beautiful landscape scenery photograph",
+    "截图": "a computer or phone screenshot of text UI",
+    "游戏": "a video game screenshot",
+    "发票": "a receipt or invoice document photo",
+    "二维码": "a QR code image",
+}
+
+
+def _preprocess_image(path_str: str) -> np.ndarray | None:
+    try:
+        with Image.open(path_str) as im:
+            im = im.convert("RGB")
+            # Resize shorter edge to 224 then center crop 224x224 (standard CLIP)
+            w, h = im.size
+            if w <= 0 or h <= 0:
+                return None
+            scale = 224.0 / min(w, h)
+            nw, nh = max(224, int(round(w * scale))), max(224, int(round(h * scale)))
+            im = im.resize((nw, nh), Image.Resampling.BILINEAR)
+            left = (nw - 224) // 2
+            top = (nh - 224) // 2
+            im = im.crop((left, top, left + 224, top + 224))
+            arr = np.asarray(im, dtype=np.float32) / 255.0
+            arr = arr.transpose(2, 0, 1)  # HWC -> CHW
+            return arr
+    except Exception:
+        return None
+
+
+class LocalAIClusterEngine:
+    """Built-in offline CLIP ONNX embedding indexer & zero-shot visual clusterer."""
+
+    def __init__(self, model_dir: Path, data_dir: Path) -> None:
+        self.model_dir = model_dir
+        self.data_dir = data_dir
+        self.lock = threading.RLock()
+
+        self._vision_sess = None
+        self._text_sess = None
+        self._tokenizer = None
+        self._provider_name = "未加载"
+        self._text_cache: dict[str, np.ndarray] = {}
+
+        # Current account embedding store: media_key -> float16(512,)
+        self._account_key = ""
+        self._cache_path: Path | None = None
+        self._embeddings: dict[str, np.ndarray] = {}
+
+        # Background indexing state
+        self._running = False
+        self._stop_flag = False
+        self._total = 0
+        self._done = 0
+        self._skipped = 0
+        self._failed = 0
+        self._started_at = 0.0
+        self._last_error = ""
+
+    def is_model_ready(self) -> bool:
+        return (
+            (self.model_dir / "vision_model_quantized.onnx").is_file()
+            and (self.model_dir / "text_model_quantized.onnx").is_file()
+            and (self.model_dir / "tokenizer.json").is_file()
+        )
+
+    def _ensure_loaded(self) -> None:
+        with self.lock:
+            if self._vision_sess is not None and self._text_sess is not None:
+                return
+            if not self.is_model_ready():
+                raise RuntimeError("内置 CLIP 模型文件缺失，请检查 models/clip-vit-base-patch32 目录")
+
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+
+            raw_tok = Tokenizer.from_file(str(self.model_dir / "tokenizer.json"))
+            self._tokenizer = raw_tok.compile() if hasattr(raw_tok, "compile") else raw_tok
+
+            # Text encoder runs fast on CPU; vision encoder tries DirectML GPU first, falls back to CPU
+            self._text_sess = ort.InferenceSession(
+                str(self.model_dir / "text_model_quantized.onnx"),
+                providers=["CPUExecutionProvider"],
+            )
+
+            vision_path = str(self.model_dir / "vision_model_quantized.onnx")
+            self._vision_sess = ort.InferenceSession(
+                vision_path,
+                providers=["CPUExecutionProvider"],
+            )
+            self._provider_name = "CPU INT8 加速"
+
+    def bind_account(self, account_dir: str) -> None:
+        if not account_dir:
+            return
+        key = hashlib.md5(account_dir.lower().encode("utf-8")).hexdigest()[:12]
+        uin = Path(account_dir).name
+        safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
+        cache_path = self.data_dir / f"ai_embeddings_{safe_uin}_{key}.npz"
+
+        with self.lock:
+            if self._account_key == key:
+                return
+            self._stop_flag = True
+            self._account_key = key
+            self._cache_path = cache_path
+            self._embeddings = {}
+            if cache_path.is_file():
+                try:
+                    npz = np.load(cache_path, allow_pickle=False)
+                    keys = npz["keys"]
+                    vecs = npz["embeds"]
+                    for k, v in zip(keys, vecs):
+                        self._embeddings[str(k)] = v
+                except Exception:
+                    self._embeddings = {}
+
+    def _save_cache_locked(self) -> None:
+        if not self._cache_path or not self._embeddings:
+            return
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        keys = np.array(list(self._embeddings.keys()), dtype=str)
+        vecs = np.stack(list(self._embeddings.values()), axis=0).astype(np.float16)
+        tmp_path = self._cache_path.with_suffix(".tmp.npz")
+        np.savez_compressed(tmp_path, keys=keys, embeds=vecs)
+        tmp_path.replace(self._cache_path)
+
+    def encode_texts(self, prompts: list[str]) -> np.ndarray:
+        self._ensure_loaded()
+        out_vecs = []
+        missing = [p for p in prompts if p not in self._text_cache]
+        if missing:
+            encs = self._tokenizer.encode_batch(missing)
+            padded = []
+            for e in encs:
+                ids = list(e.ids)[:77]
+                if len(ids) < 77:
+                    ids.extend([49407] * (77 - len(ids)))
+                padded.append(ids)
+            input_ids = np.array(padded, dtype=np.int64)
+            embeds = self._text_sess.run(None, {"input_ids": input_ids})[0].astype(np.float32)
+            norms = np.linalg.norm(embeds, axis=1, keepdims=True) + 1e-8
+            embeds = embeds / norms
+            for p, v in zip(missing, embeds):
+                self._text_cache[p] = v
+        for p in prompts:
+            out_vecs.append(self._text_cache[p])
+        return np.stack(out_vecs, axis=0)
+
+    def start_indexing(self, account_dir: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+        self.bind_account(account_dir)
+        with self.lock:
+            if self._running:
+                return self.status(items)
+            # Only index items that have a readable image path (photo or video thumbnail)
+            work_list: list[tuple[str, str]] = []
+            seen_keys: set[str] = set()
+            for it in items:
+                mk = it.get("media_key", "")
+                if not mk or mk in seen_keys or mk in self._embeddings:
+                    continue
+                img_path = it.get("thumb_path") or (it.get("path") if it.get("media_type") == "image" else "")
+                if not img_path:
+                    continue
+                seen_keys.add(mk)
+                work_list.append((mk, img_path))
+
+            self._running = True
+            self._stop_flag = False
+            self._total = len(work_list)
+            self._done = 0
+            self._skipped = len(self._embeddings)
+            self._failed = 0
+            self._started_at = time.time()
+            self._last_error = ""
+
+        if not work_list:
+            with self.lock:
+                self._running = False
+            return self.status(items)
+
+        t = threading.Thread(target=self._index_worker, args=(work_list,), daemon=True)
+        t.start()
+        return self.status(items)
+
+    def stop_indexing(self) -> None:
+        with self.lock:
+            self._stop_flag = True
+
+    def _index_worker(self, work_list: list[tuple[str, str]]) -> None:
+        try:
+            self._ensure_loaded()
+        except Exception as exc:
+            with self.lock:
+                self._last_error = str(exc)
+                self._running = False
+            return
+
+        batch_size = 16
+        save_every = 160
+        since_save = 0
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for i in range(0, len(work_list), batch_size):
+                with self.lock:
+                    if self._stop_flag:
+                        break
+                chunk = work_list[i : i + batch_size]
+                paths = [p for _k, p in chunk]
+                arrays = list(pool.map(_preprocess_image, paths))
+
+                valid_keys: list[str] = []
+                valid_arrs: list[np.ndarray] = []
+                failed_in_batch = 0
+                for (mk, _p), arr in zip(chunk, arrays):
+                    if arr is None:
+                        failed_in_batch += 1
+                    else:
+                        valid_keys.append(mk)
+                        valid_arrs.append(arr)
+
+                if valid_arrs:
+                    batch_np = (np.stack(valid_arrs, axis=0) - CLIP_MEAN) / CLIP_STD
+                    embeds = self._vision_sess.run(None, {"pixel_values": batch_np})[0].astype(np.float32)
+                    norms = np.linalg.norm(embeds, axis=1, keepdims=True) + 1e-8
+                    embeds = (embeds / norms).astype(np.float16)
+
+                    with self.lock:
+                        for mk, vec in zip(valid_keys, embeds):
+                            self._embeddings[mk] = vec
+                        self._done += len(chunk)
+                        self._failed += failed_in_batch
+                        since_save += len(valid_keys)
+                        if since_save >= save_every:
+                            self._save_cache_locked()
+                            since_save = 0
+                else:
+                    with self.lock:
+                        self._done += len(chunk)
+                        self._failed += failed_in_batch
+
+        with self.lock:
+            self._save_cache_locked()
+            self._running = False
+
+    def status(self, items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        with self.lock:
+            total_indexable = 0
+            indexed_in_current = 0
+            if items is not None:
+                seen = set()
+                for it in items:
+                    mk = it.get("media_key", "")
+                    if not mk or mk in seen:
+                        continue
+                    img_path = it.get("thumb_path") or (it.get("path") if it.get("media_type") == "image" else "")
+                    if not img_path:
+                        continue
+                    seen.add(mk)
+                    total_indexable += 1
+                    if mk in self._embeddings:
+                        indexed_in_current += 1
+
+            elapsed = max(0.01, time.time() - self._started_at) if self._started_at else 0.01
+            speed = round(self._done / elapsed, 1) if self._running and self._done > 0 else 0.0
+            eta = int((self._total - self._done) / speed) if speed > 0 else 0
+
+            return {
+                "model_ready": self.is_model_ready(),
+                "provider": self._provider_name,
+                "running": self._running,
+                "done": self._done,
+                "total": self._total,
+                "failed": self._failed,
+                "speed": speed,
+                "eta_seconds": eta,
+                "cached_total": len(self._embeddings),
+                "indexed_in_current": indexed_in_current,
+                "total_indexable": total_indexable,
+                "last_error": self._last_error,
+                "presets": [
+                    {"id": k, "label": v["label"]} for k, v in PRESETS.items()
+                ],
+            }
+
+    def query(
+        self,
+        items: list[dict[str, Any]],
+        preset: str = "beauty",
+        custom_query: str = "",
+        threshold: float = 0.65,
+        page: int = 1,
+        page_size: int = 60,
+    ) -> dict[str, Any]:
+        cq = custom_query.strip()
+        if cq:
+            mapped = ZH_HINT_MAP.get(cq, cq)
+            pos_prompts = [f"a photo of {mapped}", mapped]
+            neg_prompts = PRESETS["beauty"]["negative"]
+            active_label = f"自定义：{cq}"
+        else:
+            spec = PRESETS.get(preset, PRESETS["beauty"])
+            pos_prompts = spec["positive"]
+            neg_prompts = spec["negative"]
+            active_label = spec["label"]
+
+        pos_vecs = self.encode_texts(pos_prompts)  # [P, 512]
+        neg_vecs = self.encode_texts(neg_prompts)  # [N, 512]
+
+        with self.lock:
+            matched_items: list[dict[str, Any]] = []
+            keys_list: list[str] = []
+            vecs_list: list[np.ndarray] = []
+            for it in items:
+                mk = it.get("media_key", "")
+                vec = self._embeddings.get(mk)
+                if vec is not None:
+                    matched_items.append(it)
+                    keys_list.append(mk)
+                    vecs_list.append(vec)
+
+        if not vecs_list:
+            return {
+                "label": active_label,
+                "indexed_count": 0,
+                "total": 0,
+                "total_bytes": 0,
+                "page": page,
+                "page_size": page_size,
+                "items": [],
+                "all_ids": [],
+            }
+
+        mat = np.stack(vecs_list, axis=0).astype(np.float32)  # [M, 512]
+        pos_sim = mat @ pos_vecs.T  # [M, P]
+        neg_sim = mat @ neg_vecs.T  # [M, N]
+
+        # Take strongest positive match vs strongest competing negatives with CLIP logit scale
+        tau = 25.0
+        pos_best = np.max(pos_sim, axis=1, keepdims=True)  # [M, 1]
+        logits = np.concatenate([pos_best, neg_sim], axis=1) * tau
+        logits = logits - np.max(logits, axis=1, keepdims=True)
+        exps = np.exp(logits)
+        probs = exps[:, 0] / np.sum(exps, axis=1)
+
+        hits: list[tuple[float, dict[str, Any]]] = []
+        for score, it in zip(probs, matched_items):
+            sc = float(score)
+            if sc >= threshold:
+                hits.append((sc, it))
+
+        hits.sort(key=lambda x: x[0], reverse=True)
+        total = len(hits)
+        total_bytes = sum(it.get("total_size", 0) for _sc, it in hits)
+        start = (page - 1) * page_size
+        page_items = []
+        for sc, it in hits[start : start + page_size]:
+            d = dict(it)
+            d["ai_score"] = round(sc * 100, 1)
+            page_items.append(d)
+
+        return {
+            "label": active_label,
+            "indexed_count": len(matched_items),
+            "total": total,
+            "total_bytes": total_bytes,
+            "page": page,
+            "page_size": page_size,
+            "items": page_items,
+            "all_ids": [it["id"] for _sc, it in hits],
+        }

@@ -1,0 +1,24 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Personal local caches, favorites, custom groups, AI embeddings (NEVER commit!)
+data/
+demo_data/
+
+# Large built-in ONNX models (downloaded via download_models.py or Release assets)
+models/
+
+# Build & release artifacts
+dist/
+build/
+*.zip
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,1628 @@
+const state = {
+  summary: null,
+  accounts: [],
+  sidebarMode: "source", // "source" | "feature" | "session" | "month"
+  groupType: "all",
+  activeSourceId: "all",
+  activeFeatureId: "all",
+  featureGroups: [],
+  groupSearch: "",
+  mediaType: "all",
+  month: "all",
+  minMb: "0",
+  sort: "time_desc",
+  onlyDup: false,
+  onlyFav: false,
+  itemSearch: "",
+  page: 1,
+  pageSize: 60,
+  currentItems: [],
+  allFilteredIds: [],
+  selectedIds: new Set(),
+  selectedSizes: new Map(),
+  lastBatchMatchedIds: [],
+  dedupRedundantIds: [],
+  sessionPage: 1,
+  pendingAssignIds: [],
+  aiPreset: "beauty",
+  aiThreshold: 0.65,
+  aiCustomQuery: "",
+  aiStatus: null,
+  aiPollTimer: null,
+  featurePollTimer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function formatTime(ts) {
+  if (!ts) return "-";
+  const d = new Date(ts * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+}
+
+async function apiGet(url) {
+  const res = await fetch(url);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "请求失败");
+  return data;
+}
+
+async function apiPost(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "请求失败");
+  return data;
+}
+
+const CONFIG_STORAGE_KEY = "qqmc_user_prefs_v1";
+
+function loadSavedPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(patch) {
+  try {
+    const next = { ...loadSavedPrefs(), ...patch };
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function applySavedPrefsToForm(prefs) {
+  if (prefs.account_dir) $("cfgAccountDir").value = prefs.account_dir;
+  if (prefs.decrypted_db_dir !== undefined) $("cfgDecryptedDbDir").value = prefs.decrypted_db_dir;
+  if (prefs.mapping_json_path !== undefined) $("cfgMappingJson").value = prefs.mapping_json_path;
+  if (typeof prefs.merge_thumbs === "boolean") $("cfgMergeThumbs").checked = prefs.merge_thumbs;
+  if (typeof prefs.include_emoji === "boolean") $("cfgIncludeEmoji").checked = prefs.include_emoji;
+  if (typeof prefs.include_file_media === "boolean") $("cfgIncludeFile").checked = prefs.include_file_media;
+  if (typeof prefs.ai_threshold === "number") {
+    state.aiThreshold = prefs.ai_threshold;
+    const pct = Math.round(prefs.ai_threshold * 100);
+    $("aiThresholdRange").value = String(pct);
+    $("aiThresholdVal").textContent = `${pct}%`;
+  }
+  if (prefs.dedup_strategy) {
+    $("dedupStrategy").value = prefs.dedup_strategy;
+  }
+}
+
+async function init() {
+  bindEvents();
+  const prefs = loadSavedPrefs();
+  applySavedPrefsToForm(prefs);
+  try {
+    const accData = await apiGet("/api/accounts");
+    state.accounts = accData.accounts || [];
+    populateAccountsSelect();
+
+    const cur = await apiGet("/api/state");
+    if (cur.account_dir) {
+      applySummary(cur);
+      if (state.sidebarMode !== "feature") {
+        await loadItems();
+      }
+    } else if (prefs.account_dir || state.accounts.length > 0) {
+      const targetDir = prefs.account_dir || state.accounts[0].account_dir;
+      $("cfgAccountDir").value = targetDir;
+      await runScan({
+        account_dir: targetDir,
+        decrypted_db_dir: prefs.decrypted_db_dir || "",
+        mapping_json_path: prefs.mapping_json_path || "",
+        merge_thumbs: prefs.merge_thumbs !== undefined ? prefs.merge_thumbs : true,
+        include_emoji: Boolean(prefs.include_emoji),
+        include_file_media: Boolean(prefs.include_file_media),
+      });
+    }
+  } catch (err) {
+    showToast(`初始化失败：${err.message}`);
+  }
+}
+
+function populateAccountsSelect() {
+  const sel = $("cfgAccountSelect");
+  sel.innerHTML = "";
+  if (!state.accounts.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "未自动检测到本机 QQNT 账号，请手动填写路径";
+    sel.appendChild(opt);
+    return;
+  }
+  state.accounts.forEach((acc) => {
+    const opt = document.createElement("option");
+    opt.value = acc.account_dir;
+    const encCnt = acc.db_status?.encrypted_dbs?.length || 0;
+    const plainCnt = acc.db_status?.plaintext_dbs?.length || 0;
+    const dbTag = plainCnt > 0 ? `明文库 ${plainCnt}` : encCnt > 0 ? `加密库 ${encCnt}` : "无库";
+    opt.textContent = `QQ ${acc.uin} (${dbTag}) - ${acc.account_dir}`;
+    sel.appendChild(opt);
+  });
+}
+
+async function runScan(payload) {
+  showToast("正在扫描 QQNT 图片和视频...");
+  const summary = await apiPost("/api/scan", payload);
+  state.activeSourceId = "all";
+  state.page = 1;
+  clearSelection();
+  applySummary(summary);
+  await loadItems();
+  showToast(`扫描完成：共 ${summary.stats?.item_count || 0} 项`);
+}
+
+async function loadDemo() {
+  showToast("正在生成并加载演示数据...");
+  const summary = await apiPost("/api/demo", {});
+  state.activeSourceId = "all";
+  state.groupType = "all";
+  state.page = 1;
+  clearSelection();
+  applySummary(summary);
+  switchSidebarMode("source");
+  showToast("已加载演示数据（含好友备注/昵称/头像与群分组）");
+}
+
+function hasRealSourceGroups(summary) {
+  return (summary?.groups || []).some((g) => g.type !== "unassigned");
+}
+
+function syncSourceTabVisibility(summary) {
+  const hasReal = hasRealSourceGroups(summary);
+  const sourceBtn = $("sidebarModeTabs").querySelector('[data-mode="source"]');
+  if (sourceBtn) {
+    sourceBtn.classList.toggle("hidden", !hasReal);
+  }
+  const visibleBtns = [...$("sidebarModeTabs").querySelectorAll(".mode-btn:not(.hidden)")];
+  $("sidebarModeTabs").style.gridTemplateColumns = `repeat(${Math.max(1, visibleBtns.length)}, 1fr)`;
+  if (!hasReal && state.sidebarMode === "source") {
+    switchSidebarMode("feature");
+  }
+}
+
+function applySummary(summary) {
+  state.summary = summary;
+  state.featureGroups = [];
+  const stats = summary.stats || {};
+  $("statTotalSize").textContent = formatBytes(stats.total_bytes || 0);
+  $("statImageCount").textContent = String(stats.image_count || 0);
+  $("statVideoCount").textContent = String(stats.video_count || 0);
+  $("statGroupCount").textContent = String((summary.groups || []).length);
+
+  // Months select
+  const monthSel = $("filterMonth");
+  const prevMonth = monthSel.value;
+  monthSel.innerHTML = `<option value="all">全部月份</option>`;
+  (summary.months || []).forEach((m) => {
+    const opt = document.createElement("option");
+    opt.value = m;
+    opt.textContent = m;
+    monthSel.appendChild(opt);
+  });
+  if ([...monthSel.options].some((o) => o.value === prevMonth)) {
+    monthSel.value = prevMonth;
+  }
+
+  // Hide noisy encryption warning banner when source tab is auto-hidden
+  $("diagBanner").classList.add("hidden");
+
+  syncSourceTabVisibility(summary);
+  renderGroupList();
+}
+
+function renderThumbMedia(item) {
+  const keyParam = item.media_key ? `&k=${encodeURIComponent(item.media_key)}` : "";
+  if (item.is_video_file && !item.has_thumb) {
+    // Force browser to decode and paint first frame at 0.1s for MP4 without local thumb
+    const oriUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}&variant=ori`;
+    return `<video src="${oriUrl}" preload="auto" muted playsinline onloadedmetadata="if(this.duration>0.1)this.currentTime=0.1" onseeked="this.pause()"></video>`;
+  }
+  const thumbUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}&variant=thumb`;
+  return `<img src="${thumbUrl}" alt="${escapeHtml(item.filename || "")}" loading="lazy" />`;
+}
+
+function renderGroupList() {
+  const container = $("groupList");
+  if (state.sidebarMode === "month") {
+    renderMonthGroupList(container);
+    return;
+  }
+  if (state.sidebarMode === "feature") {
+    renderFeatureGroupList(container);
+    return;
+  }
+  if (state.sidebarMode === "ai") {
+    renderAiSidebar(container);
+    return;
+  }
+  if (state.sidebarMode === "session") {
+    const customGroups = (state.summary?.groups || []).filter((g) => g.type !== "unassigned");
+    container.innerHTML = `
+      <div class="empty-hint" style="text-align:left;line-height:1.65;">
+        <strong style="color:#f1f5f9;">连发会话聚簇模式</strong><br/>
+        系统已把时间连续的图片/视频自动聚成右侧的一叠叠会话。<br/>
+        • 扫一眼缩略图认出是哪个群或好友<br/>
+        • 点「整叠归类」即可持久化保存分组<br/>
+        • 或直接点「整叠彻底根除」释放空间
+      </div>
+      ${
+        customGroups.length
+          ? `<div style="padding:4px 10px;font-size:12px;color:var(--text-muted);">已归类分组（${customGroups.length}）</div>` +
+            customGroups
+              .map(
+                (g) => `
+          <div class="group-item" data-jump-sid="${escapeHtml(g.source_id)}">
+            <img class="group-avatar" src="/api/avatar?source_id=${encodeURIComponent(g.source_id)}" alt="" />
+            <div class="group-info">
+              <div class="group-name-row">
+                <span class="group-name">${escapeHtml(g.display_name)}</span>
+                <span class="badge ${g.type === "group" ? "badge-group" : "badge-friend"}">${g.type === "group" ? "群" : "好友"}</span>
+              </div>
+              <div class="group-sub">${g.image_count}图 ${g.video_count}视</div>
+            </div>
+            <div class="group-metrics">
+              <div class="group-size">${formatBytes(g.total_bytes)}</div>
+            </div>
+          </div>`
+              )
+              .join("")
+          : ""
+      }
+    `;
+    container.querySelectorAll("[data-jump-sid]").forEach((el) => {
+      el.addEventListener("click", () => {
+        switchSidebarMode("source");
+        state.activeSourceId = el.dataset.jumpSid;
+        renderGroupList();
+        loadItems();
+      });
+    });
+    return;
+  }
+  const groups = state.summary?.groups || [];
+  if (!groups.length) {
+    container.innerHTML = `<div class="empty-hint">暂无扫描结果</div>`;
+    return;
+  }
+
+  const maxBytes = Math.max(1, ...groups.map((g) => g.total_bytes || 0));
+  const kw = state.groupSearch.trim().toLowerCase();
+
+  const visible = groups.filter((g) => {
+    if (state.groupType !== "all" && g.type !== state.groupType) return false;
+    if (kw) {
+      const hay = `${g.display_name} ${g.nickname} ${g.remark} ${g.uin} ${g.category}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+
+  const totalAllBytes = state.summary?.stats?.total_bytes || 0;
+  const totalAllCount = state.summary?.stats?.item_count || 0;
+
+  const html = [];
+  if (!kw) {
+    html.push(`
+      <div class="group-item ${state.activeSourceId === "all" ? "active" : ""}" data-sid="all">
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:#1d4ed8;font-weight:700;">全</div>
+        <div class="group-info">
+          <div class="group-name-row">
+            <span class="group-name">全部来源</span>
+          </div>
+          <div class="group-sub">${state.summary?.is_demo ? "演示数据集" : escapeHtml(state.summary?.account_dir || "")}</div>
+        </div>
+        <div class="group-metrics">
+          <div class="group-size">${formatBytes(totalAllBytes)}</div>
+          <div class="group-count">${totalAllCount} 项</div>
+        </div>
+      </div>
+    `);
+  }
+
+  for (const g of visible) {
+    const pct = Math.max(4, Math.round((g.total_bytes / maxBytes) * 100));
+    const typeBadge =
+      g.type === "group"
+        ? `<span class="badge badge-group">群</span>`
+        : g.type === "friend"
+        ? `<span class="badge badge-friend">好友</span>`
+        : `<span class="badge badge-unassigned">未归属</span>`;
+    const remarkBadge = g.remark ? `<span class="badge badge-remark">备注</span>` : "";
+
+    let subText = "";
+    if (g.type === "unassigned") {
+      subText = "未关联到好友或群聊";
+    } else {
+      const parts = [];
+      if (g.remark && g.nickname && g.remark !== g.nickname) {
+        parts.push(`昵称: ${g.nickname}`);
+      }
+      if (g.uin) parts.push(g.type === "group" ? `群号 ${g.uin}` : `QQ ${g.uin}`);
+      if (g.category) parts.push(g.category);
+      subText = parts.join(" · ");
+    }
+
+    html.push(`
+      <div class="group-item ${state.activeSourceId === g.source_id ? "active" : ""}" data-sid="${escapeHtml(g.source_id)}">
+        <img class="group-avatar" src="/api/avatar?source_id=${encodeURIComponent(g.source_id)}" alt="" loading="lazy" />
+        <div class="group-info">
+          <div class="group-name-row">
+            <span class="group-name" title="${escapeHtml(g.display_name)}">${escapeHtml(g.display_name)}</span>
+            ${typeBadge}
+            ${remarkBadge}
+          </div>
+          <div class="group-sub" title="${escapeHtml(subText)}">${escapeHtml(subText)}</div>
+          <div class="group-bar-wrap"><div class="group-bar-fill" style="width:${pct}%"></div></div>
+        </div>
+        <div class="group-metrics">
+          <div class="group-size">${formatBytes(g.total_bytes)}</div>
+          <div class="group-count">${g.image_count}图 ${g.video_count}视</div>
+        </div>
+      </div>
+    `);
+  }
+
+  container.innerHTML = html.join("") || `<div class="empty-hint">无匹配分组</div>`;
+  container.querySelectorAll(".group-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.activeSourceId = el.dataset.sid;
+      state.page = 1;
+      renderGroupList();
+      loadItems();
+    });
+  });
+}
+
+async function loadFeatureGroups() {
+  if (state.featurePollTimer) {
+    clearTimeout(state.featurePollTimer);
+    state.featurePollTimer = null;
+  }
+  try {
+    const res = await apiGet("/api/features");
+    if (res.ready) {
+      state.featureGroups = res.features || [];
+      renderGroupList();
+      return;
+    }
+    const done = res.done || 0;
+    const total = Math.max(1, res.total || 0);
+    const pct = Math.min(100, Math.round((done / total) * 100));
+    $("groupList").innerHTML = `
+      <div class="ai-status-card" style="margin:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>正在分析图片尺寸与 EXIF</strong>
+          <strong>${pct}%</strong>
+        </div>
+        <div class="muted">进度：${done} / ${res.total || 0} 项</div>
+        <div class="ai-progress-track"><div class="ai-progress-fill" style="width:${pct}%"></div></div>
+      </div>
+    `;
+    state.featurePollTimer = setTimeout(() => {
+      if (state.sidebarMode === "feature") {
+        loadFeatureGroups();
+      }
+    }, 350);
+  } catch (err) {
+    $("groupList").innerHTML = `<div class="empty-hint">特征分析失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderFeatureGroupList(container) {
+  const groups = state.featureGroups || [];
+  if (!groups.length) {
+    container.innerHTML = `<div class="empty-hint">暂无特征分组数据</div>`;
+    return;
+  }
+  const maxBytes = Math.max(1, ...groups.map((g) => g.total_bytes || 0));
+  const kw = state.groupSearch.trim().toLowerCase();
+  const visible = groups.filter(
+    (g) => !kw || `${g.label} ${g.sublabel}`.toLowerCase().includes(kw)
+  );
+  const html = [
+    `
+      <div class="group-item ${state.activeFeatureId === "all" ? "active" : ""}" data-fid="all">
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:#1d4ed8;font-weight:700;">全</div>
+        <div class="group-info">
+          <div class="group-name-row"><span class="group-name">全部智能特征</span></div>
+          <div class="group-sub">共 ${groups.length} 个特征分组</div>
+        </div>
+        <div class="group-metrics">
+          <div class="group-size">${formatBytes(state.summary?.stats?.total_bytes || 0)}</div>
+          <div class="group-count">${state.summary?.stats?.item_count || 0} 项</div>
+        </div>
+      </div>
+    `,
+    ...visible.map((g) => {
+      const pct = Math.max(4, Math.round((g.total_bytes / maxBytes) * 100));
+      const iconText = g.is_exif ? "机" : g.video_count > 0 && g.image_count === 0 ? "视" : "图";
+      const iconBg = g.is_exif ? "#059669" : g.video_count > 0 && g.image_count === 0 ? "#7c3aed" : "#0284c7";
+      return `
+        <div class="group-item ${state.activeFeatureId === g.feature_id ? "active" : ""}" data-fid="${escapeHtml(g.feature_id)}">
+          <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:${iconBg};font-weight:700;">${iconText}</div>
+          <div class="group-info">
+            <div class="group-name-row">
+              <span class="group-name" title="${escapeHtml(g.label)}">${escapeHtml(g.label)}</span>
+              ${g.is_exif ? `<span class="badge badge-remark">EXIF</span>` : ""}
+            </div>
+            <div class="group-sub">${escapeHtml(g.sublabel || "")}</div>
+            <div class="group-bar-wrap"><div class="group-bar-fill" style="width:${pct}%"></div></div>
+          </div>
+          <div class="group-metrics">
+            <div class="group-size">${formatBytes(g.total_bytes)}</div>
+            <div class="group-count">${g.count} 项</div>
+          </div>
+        </div>
+      `;
+    }),
+  ];
+  container.innerHTML = html.join("");
+  container.querySelectorAll(".group-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.activeFeatureId = el.dataset.fid;
+      state.page = 1;
+      renderGroupList();
+      loadItems();
+    });
+  });
+}
+
+function renderMonthGroupList(container) {
+  const months = state.summary?.months || [];
+  if (!months.length) {
+    container.innerHTML = `<div class="empty-hint">暂无月份数据</div>`;
+    return;
+  }
+  const kw = state.groupSearch.trim().toLowerCase();
+  const visible = months.filter((m) => !kw || m.toLowerCase().includes(kw));
+  const html = [
+    `
+      <div class="group-item ${state.month === "all" ? "active" : ""}" data-month="all">
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:#1d4ed8;font-weight:700;">全</div>
+        <div class="group-info">
+          <div class="group-name-row"><span class="group-name">全部月份</span></div>
+          <div class="group-sub">共 ${months.length} 个月份</div>
+        </div>
+        <div class="group-metrics">
+          <div class="group-size">${formatBytes(state.summary?.stats?.total_bytes || 0)}</div>
+          <div class="group-count">${state.summary?.stats?.item_count || 0} 项</div>
+        </div>
+      </div>
+    `,
+    ...visible.map(
+      (m) => `
+      <div class="group-item ${state.month === m ? "active" : ""}" data-month="${escapeHtml(m)}">
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:#334155;font-weight:700;font-size:13px;">${escapeHtml(m.slice(5))}月</div>
+        <div class="group-info">
+          <div class="group-name-row"><span class="group-name">${escapeHtml(m)}</span></div>
+          <div class="group-sub">点击查看该月全部图片和视频</div>
+        </div>
+      </div>
+    `
+    ),
+  ];
+  container.innerHTML = html.join("");
+  container.querySelectorAll(".group-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.month = el.dataset.month;
+      $("filterMonth").value = state.month;
+      state.page = 1;
+      renderGroupList();
+      loadItems();
+    });
+  });
+}
+
+async function loadItems() {
+  const qs = new URLSearchParams({
+    source_id: state.sidebarMode === "source" ? state.activeSourceId : "all",
+    group_type: state.sidebarMode === "source" && state.activeSourceId === "all" ? state.groupType : "all",
+    feature_id: state.sidebarMode === "feature" ? state.activeFeatureId : "all",
+    media_type: state.mediaType,
+    month: state.month,
+    min_mb: state.minMb,
+    only_dup: state.onlyDup ? "1" : "0",
+    only_fav: state.onlyFav ? "1" : "0",
+    q: state.itemSearch,
+    sort: state.sort,
+    page: String(state.page),
+    page_size: String(state.pageSize),
+  });
+
+  const data = await apiGet(`/api/items?${qs.toString()}`);
+  state.currentItems = data.items || [];
+  state.allFilteredIds = data.all_ids || [];
+
+  // Cache item sizes for selection summary
+  state.currentItems.forEach((it) => state.selectedSizes.set(it.id, it.total_size));
+
+  const activeGroup = (state.summary?.groups || []).find((g) => g.source_id === state.activeSourceId);
+  const activeFeat = (state.featureGroups || []).find((f) => f.feature_id === state.activeFeatureId);
+  if (state.sidebarMode === "feature") {
+    $("activeGroupTitle").textContent = activeFeat ? activeFeat.label : "全部智能特征";
+  } else if (state.sidebarMode === "month") {
+    $("activeGroupTitle").textContent = state.month === "all" ? "全部月份" : `${state.month} 月份`;
+  } else {
+    $("activeGroupTitle").textContent = activeGroup
+      ? `${activeGroup.display_name}${activeGroup.remark && activeGroup.nickname ? `（原名：${activeGroup.nickname}）` : ""}`
+      : "全部来源";
+  }
+  $("activeGroupMeta").textContent = `当前筛选共 ${data.total} 项 · ${formatBytes(data.total_bytes)}`;
+
+  renderMediaGrid();
+  renderPagination(data.total, data.page, data.page_size);
+}
+
+function renderMediaGrid() {
+  const grid = $("mediaGrid");
+  if (!state.currentItems.length) {
+    grid.innerHTML = `<div class="empty-hint" style="grid-column:1/-1;">当前筛选条件下没有图片或视频</div>`;
+    return;
+  }
+
+  grid.innerHTML = state.currentItems
+    .map((it) => {
+      const checked = state.selectedIds.has(it.id);
+      const thumbUrl = `/api/media?id=${encodeURIComponent(it.id)}&variant=thumb`;
+      const typeLabel =
+        it.ai_score !== undefined
+          ? `AI ${it.ai_score}%`
+          : it.is_video_file
+          ? "▶ 视频"
+          : it.media_type === "video"
+          ? "视频封面"
+          : it.category === "Emoji"
+          ? "表情"
+          : "图片";
+      const typeTagClass = it.ai_score !== undefined ? "ai-score-badge" : "media-type-tag";
+      const dupBadge = it.ai_score === undefined && it.is_duplicate ? " · 重复" : "";
+      const thumbHint = it.linked_thumbs?.length ? ` (+${it.linked_thumbs.length}缩略图)` : "";
+      const srcLabel = it.source_name || "未归属来源";
+
+      return `
+        <div class="media-card ${checked ? "selected" : ""}" data-id="${escapeHtml(it.id)}">
+          <div class="media-thumb-box" data-preview="${escapeHtml(it.id)}">
+            <label class="media-check" onclick="event.stopPropagation()">
+              <input type="checkbox" class="item-chk" data-id="${escapeHtml(it.id)}" ${checked ? "checked" : ""} />
+            </label>
+            <button type="button" class="media-fav-btn ${it.is_favorite ? "active" : ""}" data-fav-id="${escapeHtml(it.id)}" data-fav-state="${it.is_favorite ? "1" : "0"}" title="${it.is_favorite ? "取消收藏" : "加入收藏（防误删）"}">${it.is_favorite ? "★" : "☆"}</button>
+            <span class="${typeTagClass}">${typeLabel}${dupBadge}</span>
+            <span class="media-size-tag">${formatBytes(it.total_size)}</span>
+            ${renderThumbMedia(it)}
+          </div>
+          <div class="media-card-body">
+            <div class="media-source-row" title="${escapeHtml(srcLabel)}">
+              <img class="mini-avatar" src="/api/avatar?source_id=${encodeURIComponent(it.source_id)}" alt="" loading="lazy" />
+              <span class="media-source-name">${escapeHtml(srcLabel)}</span>
+            </div>
+            <div class="media-meta-row">
+              <span>${escapeHtml(it.month)}</span>
+              <span>${escapeHtml(it.sender_name || it.category)}${thumbHint}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  grid.querySelectorAll(".item-chk").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      const id = chk.dataset.id;
+      if (chk.checked) state.selectedIds.add(id);
+      else state.selectedIds.delete(id);
+      chk.closest(".media-card").classList.toggle("selected", chk.checked);
+      updateActionBar();
+    });
+  });
+
+  grid.querySelectorAll("[data-fav-id]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.favId;
+      const nextFav = btn.dataset.favState !== "1";
+      await toggleFavorite([id], nextFav);
+    });
+  });
+
+  grid.querySelectorAll("[data-preview]").forEach((box) => {
+    box.addEventListener("click", () => {
+      const item = state.currentItems.find((x) => x.id === box.dataset.preview);
+      if (item) openPreview(item);
+    });
+  });
+}
+
+function renderPagination(total, page, pageSize) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const el = $("pagination");
+  if (totalPages <= 1) {
+    el.classList.add("hidden");
+    return;
+  }
+  el.classList.remove("hidden");
+  $("pageInfo").textContent = `第 ${page} / ${totalPages} 页（共 ${total} 项）`;
+  $("btnPrevPage").disabled = page <= 1;
+  $("btnNextPage").disabled = page >= totalPages;
+}
+
+function updateActionBar() {
+  const count = state.selectedIds.size;
+  const bar = $("actionBar");
+  if (count === 0) {
+    bar.classList.add("hidden");
+    return;
+  }
+  let bytes = 0;
+  state.selectedIds.forEach((id) => {
+    bytes += state.selectedSizes.get(id) || 0;
+  });
+  $("selectedCount").textContent = String(count);
+  $("selectedBytes").textContent = formatBytes(bytes);
+  bar.classList.remove("hidden");
+}
+
+function clearSelection() {
+  state.selectedIds.clear();
+  document.querySelectorAll(".item-chk").forEach((c) => {
+    c.checked = false;
+    c.closest(".media-card")?.classList.remove("selected");
+  });
+  updateActionBar();
+}
+
+function openPreview(item) {
+  $("previewTitle").textContent = `${item.source_name || "未归属来源"} · ${item.filename}`;
+  const stage = $("previewStage");
+  const keyParam = item.media_key ? `&k=${encodeURIComponent(item.media_key)}` : "";
+  const mediaUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}&variant=ori`;
+  if (item.is_video_file) {
+    stage.innerHTML = `<video src="${mediaUrl}" controls autoplay playsinline></video>`;
+  } else {
+    stage.innerHTML = `<img src="${mediaUrl}" alt="${escapeHtml(item.filename)}" />`;
+  }
+
+  const meta = $("previewMeta");
+  meta.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;">
+      <img class="group-avatar" src="/api/avatar?source_id=${encodeURIComponent(item.source_id)}" alt="" />
+      <div>
+        <div style="font-weight:700;font-size:15px;">${escapeHtml(item.source_name || "未归属来源")}</div>
+        <div class="muted" style="font-size:12px;">
+          ${item.source_remark && item.source_nickname ? `昵称：${escapeHtml(item.source_nickname)} · ` : ""}
+          ${item.source_uin ? escapeHtml(item.source_uin) : ""}
+        </div>
+      </div>
+    </div>
+    <div class="meta-kv"><span>类型 / 体积</span><strong>${item.media_type === "video" ? "视频" : "图片"} · ${formatBytes(item.total_size)}</strong></div>
+    <div class="meta-kv"><span>修改时间</span><strong>${formatTime(item.mtime)}</strong></div>
+    ${item.sender_name ? `<div class="meta-kv"><span>发送者</span><strong>${escapeHtml(item.sender_name)}</strong></div>` : ""}
+    <div class="meta-kv"><span>关联缩略图</span><strong>${item.linked_thumbs?.length || 0} 个</strong></div>
+    <div class="meta-kv"><span>本地文件路径</span><code>${escapeHtml(item.path)}</code></div>
+    <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px;">
+      <button class="btn ${item.is_favorite ? "btn-warning" : "btn-secondary"}" id="btnPreviewFav">${item.is_favorite ? "★ 已收藏（点击取消）" : "☆ 加入收藏（防误删）"}</button>
+      <button class="btn btn-secondary" id="btnPreviewReveal">在资源管理器中定位</button>
+      <button class="btn btn-danger-soft" id="btnPreviewDelete">移入回收站</button>
+    </div>
+  `;
+
+  $("btnPreviewFav").onclick = async () => {
+    const nextFav = !item.is_favorite;
+    await toggleFavorite([item.id], nextFav);
+    item.is_favorite = nextFav;
+    $("btnPreviewFav").textContent = nextFav ? "★ 已收藏（点击取消）" : "☆ 加入收藏（防误删）";
+    $("btnPreviewFav").className = `btn ${nextFav ? "btn-warning" : "btn-secondary"}`;
+  };
+  $("btnPreviewReveal").onclick = async () => {
+    try {
+      await apiPost("/api/reveal", { item_id: item.id });
+    } catch (e) {
+      showToast(e.message);
+    }
+  };
+  $("btnPreviewDelete").onclick = async () => {
+    await performDelete([item.id], false);
+    $("previewModal").classList.add("hidden");
+  };
+
+  $("previewModal").classList.remove("hidden");
+}
+
+async function toggleFavorite(itemIds, favorite) {
+  if (!itemIds.length) return;
+  try {
+    await apiPost("/api/favorite", { item_ids: itemIds, favorite });
+    showToast(favorite ? `★ 已收藏 ${itemIds.length} 项（批量删除和去重将自动保护）` : `已取消收藏 ${itemIds.length} 项`);
+    if (state.sidebarMode === "session") {
+      await loadSessions();
+    } else if (state.sidebarMode === "ai") {
+      await loadAiItems();
+    } else {
+      await loadItems();
+    }
+  } catch (err) {
+    showToast(`收藏操作失败：${err.message}`);
+  }
+}
+
+async function performDelete(ids, permanent) {
+  if (!ids.length) return;
+  const actionText = permanent
+    ? `确定要【彻底删除】选中的 ${ids.length} 项吗？此操作不可恢复！（已收藏文件会自动跳过保护）`
+    : `确定要将选中的 ${ids.length} 项移入 Windows 回收站吗？（已收藏文件会自动跳过保护）`;
+  if (!window.confirm(actionText)) return;
+
+  try {
+    const res = await apiPost("/api/delete", {
+      item_ids: ids,
+      include_thumbs: $("chkIncludeThumbs").checked,
+      permanent,
+      skip_favorites: true,
+    });
+    ids.forEach((id) => state.selectedIds.delete(id));
+    applySummary(res.state);
+    if (state.sidebarMode === "ai") {
+      await loadAiItems();
+    } else if (state.sidebarMode === "session") {
+      await loadSessions();
+    } else {
+      await loadItems();
+    }
+    updateActionBar();
+    const skipHint = res.skipped_favorites ? `（已自动保护跳过 ${res.skipped_favorites} 个收藏文件）` : "";
+    showToast(
+      `清理完成：已${permanent ? "彻底删除" : "移入回收站"} ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}${skipHint}`
+    );
+  } catch (err) {
+    showToast(`清理失败：${err.message}`);
+  }
+}
+
+function switchSidebarMode(mode) {
+  state.sidebarMode = mode;
+  $("sidebarModeTabs").querySelectorAll(".mode-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+  const isSession = mode === "session";
+  const isAi = mode === "ai";
+  $("groupTypeTabs").classList.toggle("hidden", mode !== "source");
+  $("groupSearchInput").classList.toggle("hidden", isSession || isAi);
+  document.querySelector(".main-panel > .toolbar").classList.toggle("hidden", isSession || isAi);
+  $("aiToolbar").classList.toggle("hidden", !isAi);
+  $("activeGroupBar").classList.toggle("hidden", isSession);
+  $("mediaGrid").classList.toggle("hidden", isSession);
+  $("sessionToolbar").classList.toggle("hidden", !isSession);
+  $("sessionList").classList.toggle("hidden", !isSession);
+  if (!isAi && state.aiPollTimer) {
+    clearInterval(state.aiPollTimer);
+    state.aiPollTimer = null;
+  }
+  if (isSession) {
+    state.sessionPage = 1;
+    renderGroupList();
+    loadSessions();
+  } else if (isAi) {
+    state.page = 1;
+    refreshAiStatus(true);
+  } else if (mode === "feature") {
+    state.activeSourceId = "all";
+    state.activeFeatureId = "all";
+    state.page = 1;
+    loadFeatureGroups();
+    loadItems();
+  } else {
+    state.activeFeatureId = "all";
+    if (mode === "source") {
+      state.month = "all";
+      $("filterMonth").value = "all";
+    } else {
+      state.activeSourceId = "all";
+    }
+    state.page = 1;
+    renderGroupList();
+    loadItems();
+  }
+}
+
+async function refreshAiStatus(alsoQuery = false) {
+  try {
+    state.aiStatus = await apiGet("/api/ai/status");
+    renderGroupList();
+    if (state.aiStatus.running && !state.aiPollTimer) {
+      state.aiPollTimer = setInterval(async () => {
+        state.aiStatus = await apiGet("/api/ai/status");
+        renderGroupList();
+        if (state.aiStatus.indexed_in_current > 0) {
+          await loadAiItems();
+        }
+        if (!state.aiStatus.running) {
+          clearInterval(state.aiPollTimer);
+          state.aiPollTimer = null;
+          showToast("AI 视觉建库扫描已完成！");
+        }
+      }, 2000);
+    }
+    if (alsoQuery) {
+      await loadAiItems();
+    }
+  } catch (err) {
+    showToast(`读取 AI 状态失败：${err.message}`);
+  }
+}
+
+function renderAiSidebar(container) {
+  const st = state.aiStatus;
+  if (!st) {
+    container.innerHTML = `<div class="empty-hint">正在加载内置 AI 模型状态...</div>`;
+    return;
+  }
+  const total = Math.max(1, st.total_indexable || 0);
+  const indexed = st.indexed_in_current || 0;
+  const pct = Math.min(100, Math.round((indexed / total) * 100));
+  const presets = st.presets || [{ id: "beauty", label: "美女 / 人像写真" }];
+
+  container.innerHTML = `
+    <div class="ai-status-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>内置 CLIP 小模型</strong>
+        <span class="badge badge-remark">${escapeHtml(st.provider || "就绪")}</span>
+      </div>
+      <div class="muted">
+        已建库：<strong>${indexed}</strong> / ${st.total_indexable || 0} 张（${pct}%）
+        ${st.running ? `<br/>速度：${st.speed} 张/秒 · 预计剩余 ${st.eta_seconds}s` : ""}
+        ${st.last_error ? `<br/><span style="color:#fca5a5;">${escapeHtml(st.last_error)}</span>` : ""}
+      </div>
+      <div class="ai-progress-track"><div class="ai-progress-fill" style="width:${pct}%"></div></div>
+      <div style="display:flex;gap:8px;">
+        ${
+          st.running
+            ? `<button class="btn btn-sm btn-danger-soft" id="btnAiStop" style="flex:1;">暂停扫描</button>`
+            : `<button class="btn btn-sm btn-primary" id="btnAiStart" style="flex:1;">${indexed > 0 && indexed < (st.total_indexable || 0) ? "继续 AI 扫描" : indexed >= (st.total_indexable || 1) ? "全部已建库 ✓" : "开始 AI 建库扫描"}</button>`
+        }
+      </div>
+    </div>
+    ${presets
+      .map(
+        (p) => `
+      <div class="group-item ${!state.aiCustomQuery && state.aiPreset === p.id ? "active" : ""}" data-ai-preset="${escapeHtml(p.id)}">
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:${p.id === "beauty" ? "linear-gradient(135deg,#ec4899,#8b5cf6)" : "#334155"};font-weight:700;">${p.id === "beauty" ? "美" : "AI"}</div>
+        <div class="group-info">
+          <div class="group-name-row"><span class="group-name">${escapeHtml(p.label)}</span></div>
+          <div class="group-sub">点击实时聚拢（毫秒级）</div>
+        </div>
+      </div>`
+      )
+      .join("")}
+  `;
+
+  const startBtn = $("btnAiStart");
+  if (startBtn) {
+    startBtn.onclick = async () => {
+      try {
+        showToast("已启动本地 AI 后台建库，可边扫边看聚拢结果...");
+        state.aiStatus = await apiPost("/api/ai/start", {});
+        await refreshAiStatus(true);
+      } catch (err) {
+        showToast(`启动失败：${err.message}`);
+      }
+    };
+  }
+  const stopBtn = $("btnAiStop");
+  if (stopBtn) {
+    stopBtn.onclick = async () => {
+      state.aiStatus = await apiPost("/api/ai/stop", {});
+      renderGroupList();
+      showToast("已暂停 AI 扫描（已扫进度已自动保存）");
+    };
+  }
+
+  container.querySelectorAll("[data-ai-preset]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.aiPreset = el.dataset.aiPreset;
+      state.aiCustomQuery = "";
+      $("aiCustomQuery").value = "";
+      state.page = 1;
+      renderGroupList();
+      loadAiItems();
+    });
+  });
+}
+
+async function loadAiItems() {
+  const qs = new URLSearchParams({
+    preset: state.aiPreset,
+    q: state.aiCustomQuery,
+    threshold: String(state.aiThreshold),
+    page: String(state.page),
+    page_size: String(state.pageSize),
+  });
+  const data = await apiGet(`/api/ai/query?${qs.toString()}`);
+  state.currentItems = data.items || [];
+  state.allFilteredIds = data.all_ids || [];
+  state.currentItems.forEach((it) => state.selectedSizes.set(it.id, it.total_size));
+
+  $("activeGroupTitle").textContent = `AI 聚拢 · ${data.label}`;
+  $("activeGroupMeta").textContent =
+    data.indexed_count === 0
+      ? "尚未建库：请点击左侧「开始 AI 建库扫描」"
+      : `已建库 ${data.indexed_count} 张中命中 ${data.total} 项 · ${formatBytes(data.total_bytes)}`;
+
+  renderMediaGrid();
+  renderPagination(data.total, data.page, data.page_size);
+}
+
+async function loadSessions() {
+  const qs = new URLSearchParams({
+    gap_minutes: $("sessGapMinutes").value,
+    min_count: $("sessMinCount").value,
+    sort: $("sessSort").value,
+    only_unassigned: $("sessOnlyUnassigned").checked ? "1" : "0",
+    page: String(state.sessionPage),
+    page_size: "20",
+  });
+  const data = await apiGet(`/api/sessions?${qs.toString()}`);
+  $("sessSummaryMeta").textContent =
+    `共 ${data.total} 组连发会话 · ${data.total_items} 项 · ${formatBytes(data.total_bytes)}`;
+
+  const list = $("sessionList");
+  if (!data.sessions.length) {
+    list.innerHTML = `<div class="empty-hint">当前筛选条件下没有符合的连发会话（可调低“最少项数”或取消“仅看未归类”）</div>`;
+    renderPagination(0, 1, 20);
+    return;
+  }
+
+  list.innerHTML = data.sessions
+    .map((s) => {
+      const timeRange =
+        formatTime(s.start_time) === formatTime(s.end_time)
+          ? formatTime(s.start_time)
+          : `${formatTime(s.start_time)} ~ ${formatTime(s.end_time).slice(11)}`;
+      const thumbs = s.preview_items
+        .map(
+          (p) => `
+          <div class="session-thumb-item" data-sess-preview="${escapeHtml(p.id)}" title="${escapeHtml(p.filename)}">
+            ${p.media_type === "video" ? `<span class="media-type-tag">▶ 视频</span>` : ""}
+            ${renderThumbMedia(p)}
+          </div>`
+        )
+        .join("");
+
+      return `
+        <div class="session-card" data-sess-id="${escapeHtml(s.session_id)}">
+          <div class="session-card-head">
+            <div>
+              <div class="session-title">${escapeHtml(timeRange)}</div>
+              <div class="muted" style="font-size:12px;margin-top:2px;">
+                共 ${s.count} 项（${s.image_count} 图 · ${s.video_count} 视） · 占用 <strong>${formatBytes(s.total_bytes)}</strong>
+              </div>
+            </div>
+            <div class="session-actions">
+              <button class="btn btn-sm btn-primary" data-sess-assign="${escapeHtml(s.session_id)}">整叠归类到群/好友</button>
+              <button class="btn btn-sm btn-danger-soft" data-sess-recycle="${escapeHtml(s.session_id)}">整叠移入回收站</button>
+              <button class="btn btn-sm btn-danger" data-sess-permanent="${escapeHtml(s.session_id)}">整叠彻底根除</button>
+            </div>
+          </div>
+          <div class="session-thumbs">${thumbs}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const sessMap = new Map(data.sessions.map((s) => [s.session_id, s]));
+
+  list.querySelectorAll("[data-sess-assign]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const s = sessMap.get(btn.dataset.sessAssign);
+      if (s) openAssignModal(s.item_ids);
+    });
+  });
+  list.querySelectorAll("[data-sess-recycle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const s = sessMap.get(btn.dataset.sessRecycle);
+      if (!s) return;
+      await performDelete(s.item_ids, false);
+      await loadSessions();
+    });
+  });
+  list.querySelectorAll("[data-sess-permanent]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const s = sessMap.get(btn.dataset.sessPermanent);
+      if (!s) return;
+      await performDelete(s.item_ids, true);
+      await loadSessions();
+    });
+  });
+  list.querySelectorAll("[data-sess-preview]").forEach((box) => {
+    box.addEventListener("click", () => {
+      const id = box.dataset.sessPreview;
+      openPreview({
+        id,
+        filename: box.title || id,
+        media_type: box.querySelector(".media-type-tag") ? "video" : "image",
+        total_size: 0,
+        mtime: 0,
+        source_id: "unassigned",
+        source_name: "连发会话预览",
+        path: "",
+        linked_thumbs: [],
+      });
+    });
+  });
+
+  renderPagination(data.total, data.page, data.page_size);
+}
+
+function openAssignModal(itemIds) {
+  state.pendingAssignIds = itemIds || [];
+  $("assignCountHint").textContent = `将把这 ${state.pendingAssignIds.length} 项归类到指定好友或群，并自动保存到本地（重启软件不丢失）。`;
+  const existing = (state.summary?.groups || []).filter((g) => g.type !== "unassigned");
+  $("assignQuickChips").innerHTML = existing
+    .slice(0, 12)
+    .map(
+      (g) => `<button type="button" class="chip" data-chip-name="${escapeHtml(g.nickname || g.display_name)}" data-chip-type="${escapeHtml(g.type)}" data-chip-remark="${escapeHtml(g.remark || "")}">${escapeHtml(g.display_name)}</button>`
+    )
+    .join("");
+  $("assignQuickChips").querySelectorAll(".chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      $("assignType").value = c.dataset.chipType;
+      $("assignName").value = c.dataset.chipName;
+      $("assignRemark").value = c.dataset.chipRemark;
+    });
+  });
+  $("assignModal").classList.remove("hidden");
+}
+
+function bindEvents() {
+  // Sidebar view mode (source vs session vs month)
+  $("sidebarModeTabs").querySelectorAll(".mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchSidebarMode(btn.dataset.mode));
+  });
+
+  // Session toolbar filters
+  const reloadSessionsFirst = () => {
+    state.sessionPage = 1;
+    loadSessions();
+  };
+  $("sessGapMinutes").addEventListener("change", reloadSessionsFirst);
+  $("sessMinCount").addEventListener("change", reloadSessionsFirst);
+  $("sessSort").addEventListener("change", reloadSessionsFirst);
+  $("sessOnlyUnassigned").addEventListener("change", reloadSessionsFirst);
+
+  // Assign modal
+  $("btnCloseAssign").addEventListener("click", () => $("assignModal").classList.add("hidden"));
+  $("btnCancelAssign").addEventListener("click", () => $("assignModal").classList.add("hidden"));
+  $("btnConfirmAssign").addEventListener("click", async () => {
+    const name = $("assignName").value.trim();
+    if (!name) {
+      showToast("请填写群名称或好友昵称");
+      return;
+    }
+    try {
+      const res = await apiPost("/api/assign-group", {
+        item_ids: state.pendingAssignIds,
+        name,
+        type: $("assignType").value,
+        remark: $("assignRemark").value.trim(),
+      });
+      applySummary(res.state);
+      $("assignModal").classList.add("hidden");
+      showToast(`已将 ${res.updated} 项归类到「${name}」并持久化保存`);
+      if (state.sidebarMode === "session") {
+        await loadSessions();
+      } else {
+        await loadItems();
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // Junk cache cleaner modal
+  const loadJunk = async () => {
+    $("junkList").innerHTML = `<div class="empty-hint">正在统计日志和临时缓存大小...</div>`;
+    try {
+      const res = await apiGet("/api/junk");
+      $("junkList").innerHTML = (res.targets || [])
+        .map(
+          (t) => `
+          <label class="junk-item">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <input type="checkbox" class="junk-chk" value="${escapeHtml(t.key)}" ${t.file_count > 0 ? "checked" : ""} />
+              <div>
+                <div style="font-weight:600;font-size:14px;">${escapeHtml(t.label)}</div>
+                <div class="muted" style="font-size:12px;">${t.file_count} 个文件 · ${escapeHtml(t.path)}</div>
+              </div>
+            </div>
+            <strong>${formatBytes(t.total_bytes)}</strong>
+          </label>`
+        )
+        .join("");
+    } catch (err) {
+      $("junkList").innerHTML = `<div class="empty-hint">统计失败：${escapeHtml(err.message)}</div>`;
+    }
+  };
+  $("btnJunkClean").addEventListener("click", () => {
+    $("junkModal").classList.remove("hidden");
+    loadJunk();
+  });
+  $("btnCloseJunk").addEventListener("click", () => $("junkModal").classList.add("hidden"));
+  const runCleanJunk = async (permanent) => {
+    const keys = [...document.querySelectorAll(".junk-chk:checked")].map((c) => c.value);
+    if (!keys.length) {
+      showToast("请先勾选要清理的项目");
+      return;
+    }
+    const msg = permanent
+      ? "确定要【彻底删除】选中的 QQ 日志/临时缓存吗？"
+      : "确定要将选中的 QQ 日志/临时缓存移入回收站吗？";
+    if (!window.confirm(msg)) return;
+    try {
+      showToast("正在清理中，请稍候...");
+      const res = await apiPost("/api/clean-junk", { keys, permanent });
+      showToast(`已清理 ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}`);
+      await loadJunk();
+    } catch (err) {
+      showToast(`清理失败：${err.message}`);
+    }
+  };
+  $("btnJunkRecycle").addEventListener("click", () => runCleanJunk(false));
+  $("btnJunkPermanent").addEventListener("click", () => runCleanJunk(true));
+
+  // Group type tabs
+  $("groupTypeTabs").querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("groupTypeTabs").querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      btn.classList.add("active");
+      state.groupType = btn.dataset.type;
+      state.activeSourceId = "all";
+      state.page = 1;
+      renderGroupList();
+      loadItems();
+    });
+  });
+
+  $("groupSearchInput").addEventListener("input", (e) => {
+    state.groupSearch = e.target.value;
+    renderGroupList();
+  });
+
+  // Filters
+  const reloadFromFirst = () => {
+    state.page = 1;
+    loadItems();
+  };
+  $("filterMediaType").addEventListener("change", (e) => {
+    state.mediaType = e.target.value;
+    reloadFromFirst();
+  });
+  $("filterMonth").addEventListener("change", (e) => {
+    state.month = e.target.value;
+    reloadFromFirst();
+  });
+  $("filterMinMb").addEventListener("change", (e) => {
+    state.minMb = e.target.value;
+    reloadFromFirst();
+  });
+  $("filterSort").addEventListener("change", (e) => {
+    state.sort = e.target.value;
+    reloadFromFirst();
+  });
+  $("filterOnlyDup").addEventListener("change", (e) => {
+    state.onlyDup = e.target.checked;
+    reloadFromFirst();
+  });
+  $("filterOnlyFav").addEventListener("change", (e) => {
+    state.onlyFav = e.target.checked;
+    reloadFromFirst();
+  });
+
+  let searchDebounce = null;
+  $("itemSearchInput").addEventListener("input", (e) => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      state.itemSearch = e.target.value;
+      reloadFromFirst();
+    }, 220);
+  });
+
+  // Selection buttons
+  $("btnSelectPage").addEventListener("click", () => {
+    state.currentItems.forEach((it) => state.selectedIds.add(it.id));
+    renderMediaGrid();
+    updateActionBar();
+  });
+  $("btnSelectAllFiltered").addEventListener("click", () => {
+    state.allFilteredIds.forEach((id) => state.selectedIds.add(id));
+    renderMediaGrid();
+    updateActionBar();
+    showToast(`已选中当前筛选的全部 ${state.allFilteredIds.length} 项`);
+  });
+  $("btnClearSelect").addEventListener("click", clearSelection);
+
+  // Pagination
+  $("btnPrevPage").addEventListener("click", () => {
+    if (state.sidebarMode === "session") {
+      if (state.sessionPage > 1) {
+        state.sessionPage--;
+        loadSessions();
+      }
+    } else if (state.sidebarMode === "ai") {
+      if (state.page > 1) {
+        state.page--;
+        loadAiItems();
+      }
+    } else if (state.page > 1) {
+      state.page--;
+      loadItems();
+    }
+  });
+  $("btnNextPage").addEventListener("click", () => {
+    if (state.sidebarMode === "session") {
+      state.sessionPage++;
+      loadSessions();
+    } else if (state.sidebarMode === "ai") {
+      state.page++;
+      loadAiItems();
+    } else {
+      state.page++;
+      loadItems();
+    }
+  });
+
+  // AI Toolbar events
+  $("aiThresholdRange").addEventListener("input", (e) => {
+    const pct = Number(e.target.value);
+    $("aiThresholdVal").textContent = `${pct}%`;
+    state.aiThreshold = pct / 100;
+    savePrefs({ ai_threshold: state.aiThreshold });
+    state.page = 1;
+    loadAiItems();
+  });
+  $("btnAiRunQuery").addEventListener("click", () => {
+    state.aiCustomQuery = $("aiCustomQuery").value.trim();
+    state.page = 1;
+    renderGroupList();
+    loadAiItems();
+  });
+  $("aiCustomQuery").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("btnAiRunQuery").click();
+  });
+  $("btnAiSelectPage").addEventListener("click", () => {
+    state.currentItems.forEach((it) => state.selectedIds.add(it.id));
+    renderMediaGrid();
+    updateActionBar();
+  });
+  $("btnAiSelectAll").addEventListener("click", () => {
+    state.allFilteredIds.forEach((id) => state.selectedIds.add(id));
+    renderMediaGrid();
+    updateActionBar();
+    showToast(`已选中全部 ${state.allFilteredIds.length} 个 AI 命中项`);
+  });
+  $("btnAiFavAll").addEventListener("click", () => {
+    if (!state.allFilteredIds.length) {
+      showToast("当前没有 AI 命中项");
+      return;
+    }
+    toggleFavorite(state.allFilteredIds, true);
+  });
+
+  // Delete & Favorite buttons
+  $("btnFavSelected").addEventListener("click", () =>
+    toggleFavorite([...state.selectedIds], true)
+  );
+  $("btnDeleteRecycle").addEventListener("click", () =>
+    performDelete([...state.selectedIds], false)
+  );
+  $("btnDeletePermanent").addEventListener("click", () =>
+    performDelete([...state.selectedIds], true)
+  );
+
+  // Demo & Config modal
+  $("btnDemo").addEventListener("click", loadDemo);
+  $("btnBannerDemo").addEventListener("click", loadDemo);
+
+  const openConfig = () => {
+    if (state.summary?.account_dir && !$("cfgAccountDir").value) {
+      $("cfgAccountDir").value = state.summary.account_dir;
+    }
+    $("configModal").classList.remove("hidden");
+  };
+  $("btnConfig").addEventListener("click", openConfig);
+  $("btnBannerConfig").addEventListener("click", openConfig);
+  $("btnCloseConfig").addEventListener("click", () => $("configModal").classList.add("hidden"));
+  $("btnCancelConfig").addEventListener("click", () => $("configModal").classList.add("hidden"));
+
+  $("cfgAccountSelect").addEventListener("change", (e) => {
+    if (e.target.value) $("cfgAccountDir").value = e.target.value;
+  });
+
+  $("btnStartScan").addEventListener("click", async () => {
+    const accountDir = $("cfgAccountDir").value.trim();
+    if (!accountDir) {
+      showToast("请先填写 QQNT 账号目录");
+      return;
+    }
+    const scanCfg = {
+      account_dir: accountDir,
+      decrypted_db_dir: $("cfgDecryptedDbDir").value.trim(),
+      mapping_json_path: $("cfgMappingJson").value.trim(),
+      merge_thumbs: $("cfgMergeThumbs").checked,
+      include_emoji: $("cfgIncludeEmoji").checked,
+      include_file_media: $("cfgIncludeFile").checked,
+    };
+    savePrefs(scanCfg);
+    $("configModal").classList.add("hidden");
+    try {
+      await runScan(scanCfg);
+    } catch (err) {
+      showToast(`扫描失败：${err.message}`);
+    }
+  });
+
+  $("btnClosePreview").addEventListener("click", () => {
+    $("previewStage").innerHTML = "";
+    $("previewModal").classList.add("hidden");
+  });
+  $("previewModal").addEventListener("click", (e) => {
+    if (e.target === $("previewModal")) {
+      $("previewStage").innerHTML = "";
+      $("previewModal").classList.add("hidden");
+    }
+  });
+
+  // Batch MD5 match modal
+  const showMatchResult = (res) => {
+    state.lastBatchMatchedIds = res.matched_ids || [];
+    const box = $("batchMatchResult");
+    box.classList.remove("hidden");
+    $("batchMatchSummary").innerHTML =
+      `共检测 <strong>${res.sample_count}</strong> 个样本文件 → 精准命中 QQNT 本地缓存 <strong>${res.matched_count}</strong> 项` +
+      `（含 <strong>${res.matched_thumb_count}</strong> 个关联缩略图），合计可释放 <strong>${formatBytes(res.matched_bytes)}</strong>。`;
+  };
+
+  $("btnBatchMatch").addEventListener("click", () => {
+    $("batchMatchModal").classList.remove("hidden");
+  });
+  $("btnCloseBatchMatch").addEventListener("click", () => {
+    $("batchMatchModal").classList.add("hidden");
+  });
+  $("btnPickFolder").addEventListener("click", async () => {
+    try {
+      const res = await apiPost("/api/pick-folder", {});
+      if (res.folder_path) {
+        $("batchFolderInput").value = res.folder_path;
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  $("btnRunFolderMatch").addEventListener("click", async () => {
+    const folder = $("batchFolderInput").value.trim();
+    if (!folder) {
+      showToast("请先选择或填写文件夹路径");
+      return;
+    }
+    try {
+      showToast("正在批量计算 MD5 并反查 QQNT 目录...");
+      const res = await apiPost("/api/match-folder", { folder_path: folder });
+      showMatchResult(res);
+    } catch (err) {
+      showToast(`反查失败：${err.message}`);
+    }
+  });
+
+  const handleDroppedFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    showToast(`正在读取 ${files.length} 个文件并计算 MD5 反查...`);
+    const payload = [];
+    for (const f of files) {
+      if (f.size > 30 * 1024 * 1024) {
+        // Large files: send filename key directly; recommend folder mode for huge videos
+        payload.push({ name: f.name });
+        continue;
+      }
+      const buf = await f.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      }
+      payload.push({ name: f.name, content_base64: btoa(bin) });
+    }
+    try {
+      const res = await apiPost("/api/match-files", { files: payload });
+      showMatchResult(res);
+    } catch (err) {
+      showToast(`反查失败：${err.message}`);
+    }
+  };
+
+  const dropZone = $("batchDropZone");
+  dropZone.addEventListener("click", () => $("batchFileInput").click());
+  $("batchFileInput").addEventListener("change", (e) => handleDroppedFiles(e.target.files));
+  dropZone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropZone.classList.add("dragover");
+  });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+  dropZone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropZone.classList.remove("dragover");
+    handleDroppedFiles(e.dataTransfer.files);
+  });
+
+  $("btnBatchAssign").addEventListener("click", async () => {
+    if (!state.lastBatchMatchedIds.length) {
+      showToast("没有命中的文件可归类");
+      return;
+    }
+    const name = $("batchAssignName").value.trim();
+    if (!name) {
+      showToast("请先填写群名称或好友备注");
+      return;
+    }
+    try {
+      const res = await apiPost("/api/assign-group", {
+        item_ids: state.lastBatchMatchedIds,
+        name,
+        type: $("batchAssignType").value,
+      });
+      applySummary(res.state);
+      state.sidebarMode = "source";
+      state.activeSourceId = res.source_id;
+      state.page = 1;
+      renderGroupList();
+      await loadItems();
+      $("batchMatchModal").classList.add("hidden");
+      showToast(`已将 ${res.updated} 项归类到「${name}」`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  $("btnBatchSelectOnly").addEventListener("click", () => {
+    state.lastBatchMatchedIds.forEach((id) => state.selectedIds.add(id));
+    renderMediaGrid();
+    updateActionBar();
+    $("batchMatchModal").classList.add("hidden");
+    showToast(`已勾选 ${state.lastBatchMatchedIds.length} 个命中项`);
+  });
+
+  $("btnBatchRecycle").addEventListener("click", async () => {
+    if (!state.lastBatchMatchedIds.length) return;
+    await performDelete(state.lastBatchMatchedIds, false);
+    $("batchMatchModal").classList.add("hidden");
+  });
+
+  $("btnBatchPermanent").addEventListener("click", async () => {
+    if (!state.lastBatchMatchedIds.length) return;
+    await performDelete(state.lastBatchMatchedIds, true);
+    $("batchMatchModal").classList.add("hidden");
+  });
+
+  // Auto Dedup modal
+  const loadDedupAnalysis = async () => {
+    const strategy = $("dedupStrategy").value;
+    $("dedupSummaryText").textContent = "正在分析重复文件...";
+    $("dedupList").innerHTML = "";
+    try {
+      const res = await apiGet(`/api/duplicates?strategy=${encodeURIComponent(strategy)}&limit=120`);
+      state.dedupRedundantIds = res.redundant_ids || [];
+      if (res.redundant_count === 0) {
+        $("dedupSummaryText").innerHTML = "太棒了！当前目录没有检测到重复的 MD5 副本。";
+        $("dedupList").innerHTML = `<div class="empty-hint">未发现重复文件</div>`;
+        return;
+      }
+      $("dedupSummaryText").innerHTML =
+        `发现 <strong>${res.group_count}</strong> 组重复（共 ${res.total_items} 项） · 每组保留最优 1 份，可安全清理多余副本 ` +
+        `<strong>${res.redundant_count}</strong> 项，预计释放 <strong>${formatBytes(res.redundant_bytes)}</strong>` +
+        `${res.group_count > res.preview_groups.length ? `（下方仅预览前 ${res.preview_groups.length} 组，一键清理将覆盖全部 ${res.redundant_count} 项）` : ""}`;
+
+      $("dedupList").innerHTML = res.preview_groups
+        .map((g) => {
+          const keep = g.keep;
+          const removeRows = g.remove
+            .map(
+              (r) => `
+              <div class="dedup-row dedup-row-remove">
+                <span class="dedup-path" title="${escapeHtml(r.rel_path)}">
+                  <span class="badge" style="background:rgba(239,68,68,0.25);color:#fca5a5;">待删</span>
+                  ${escapeHtml(r.month)} · ${escapeHtml(r.quality.toUpperCase())} · ${escapeHtml(r.rel_path)}
+                </span>
+                <strong style="flex-shrink:0;">${formatBytes(r.total_size)}</strong>
+              </div>`
+            )
+            .join("");
+          return `
+            <div class="dedup-group-card">
+              <img class="dedup-thumb" src="/api/media?id=${encodeURIComponent(keep.id)}&variant=thumb" alt="" loading="lazy" />
+              <div class="dedup-rows">
+                <div class="dedup-row dedup-row-keep">
+                  <span class="dedup-path" title="${escapeHtml(keep.rel_path)}">
+                    <span class="badge badge-remark">保留</span>
+                    ${escapeHtml(keep.month)} · ${escapeHtml(keep.quality.toUpperCase())} · ${escapeHtml(keep.rel_path)}
+                  </span>
+                  <strong style="flex-shrink:0;">${formatBytes(keep.total_size)}</strong>
+                </div>
+                ${removeRows}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    } catch (err) {
+      $("dedupSummaryText").textContent = `分析失败：${err.message}`;
+    }
+  };
+
+  $("btnAutoDedup").addEventListener("click", () => {
+    $("dedupModal").classList.remove("hidden");
+    loadDedupAnalysis();
+  });
+  $("btnCloseDedup").addEventListener("click", () => $("dedupModal").classList.add("hidden"));
+  $("dedupStrategy").addEventListener("change", () => {
+    savePrefs({ dedup_strategy: $("dedupStrategy").value });
+    loadDedupAnalysis();
+  });
+
+  $("btnDedupSelectOnly").addEventListener("click", () => {
+    if (!state.dedupRedundantIds.length) return;
+    state.dedupRedundantIds.forEach((id) => state.selectedIds.add(id));
+    renderMediaGrid();
+    updateActionBar();
+    $("dedupModal").classList.add("hidden");
+    showToast(`已勾选 ${state.dedupRedundantIds.length} 个多余重复副本`);
+  });
+
+  $("btnDedupRecycle").addEventListener("click", async () => {
+    if (!state.dedupRedundantIds.length) return;
+    await performDelete(state.dedupRedundantIds, false);
+    await loadDedupAnalysis();
+  });
+
+  $("btnDedupPermanent").addEventListener("click", async () => {
+    if (!state.dedupRedundantIds.length) return;
+    await performDelete(state.dedupRedundantIds, true);
+    await loadDedupAnalysis();
+  });
+}
+
+window.addEventListener("DOMContentLoaded", init);
