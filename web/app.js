@@ -54,6 +54,8 @@ const state = {
   recItems: [],
   simPage: 1,
   simThreshold: "0.95",
+  simExcludeGif: true,
+  simCollapsedIds: new Set(),
   simRedundantIds: [],
   simGroups: [],
   hoverTimer: null,
@@ -1586,6 +1588,7 @@ async function loadSimilarGroups() {
     const qs = new URLSearchParams({
       threshold: state.simThreshold,
       hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
+      exclude_gif: state.simExcludeGif ? "1" : "0",
       page: String(state.simPage),
       page_size: "20",
     });
@@ -1618,14 +1621,24 @@ async function loadSimilarGroups() {
 
 function renderSimilarGroupCards() {
   const list = $("similarList");
+  const allCollapsed =
+    state.simGroups.length > 0 && state.simGroups.every((g) => state.simCollapsedIds.has(g.group_id));
+  const toggleAllBtn = $("btnSimToggleAllCollapse");
+  if (toggleAllBtn) {
+    toggleAllBtn.textContent = allCollapsed ? "全部展开" : "全部折叠";
+  }
+
   list.innerHTML = state.simGroups
     .map((g) => {
-      const membersHtml = g.members
-        .map((m) => {
-          const badge = m.is_keep
-            ? `<span class="badge badge-remark" style="position:absolute;top:6px;left:6px;z-index:2;">✓ 保留高清</span>`
-            : `<span class="badge" style="position:absolute;top:6px;left:6px;z-index:2;background:rgba(239,68,68,0.88);color:#fff;">待删 · ${m.sim_pct}%</span>`;
-          return `
+      const collapsed = state.simCollapsedIds.has(g.group_id);
+      const membersHtml = collapsed
+        ? ""
+        : `<div class="sim-member-grid">${g.members
+            .map((m) => {
+              const badge = m.is_keep
+                ? `<span class="badge badge-remark" style="position:absolute;top:6px;left:6px;z-index:2;">✓ 保留高清</span>`
+                : `<span class="badge" style="position:absolute;top:6px;left:6px;z-index:2;background:rgba(239,68,68,0.88);color:#fff;">待删 · ${m.sim_pct}%</span>`;
+              return `
             <div class="sim-member ${m.is_keep ? "is-keep" : "is-remove"}">
               <div class="sim-member-thumb" data-sim-preview="${escapeHtml(m.id)}" data-sim-gid="${escapeHtml(g.group_id)}">
                 ${badge}
@@ -1642,28 +1655,40 @@ function renderSimilarGroupCards() {
               </div>
             </div>
           `;
-        })
-        .join("");
+            })
+            .join("")}</div>`;
 
       return `
         <div class="session-card">
           <div class="session-card-head">
-            <div>
-              <div class="session-title">相似图组（共 ${g.count} 张）</div>
-              <div class="muted" style="font-size:12px;margin-top:2px;">清理其余 ${g.remove_ids.length} 张低清副本预计释放 <strong>${formatBytes(g.save_bytes)}</strong></div>
+            <div style="cursor:pointer;display:flex;align-items:center;gap:10px;" data-sim-collapse="${escapeHtml(g.group_id)}">
+              <span class="badge badge-unassigned" style="font-size:12px;">${collapsed ? "▸ 展开" : "▾ 折叠"}</span>
+              <div>
+                <div class="session-title">相似图组（共 ${g.count} 张）</div>
+                <div class="muted" style="font-size:12px;margin-top:2px;">清理其余 ${g.remove_ids.length} 张低清副本预计释放 <strong>${formatBytes(g.save_bytes)}</strong></div>
+              </div>
             </div>
             <div class="session-actions">
               <button class="btn btn-sm btn-danger-soft" data-sim-recycle-grp="${escapeHtml(g.group_id)}">清理本组低清（回收站）</button>
               <button class="btn btn-sm btn-danger" data-sim-delete-grp="${escapeHtml(g.group_id)}">本组彻底删除</button>
             </div>
           </div>
-          <div class="sim-member-grid">${membersHtml}</div>
+          ${membersHtml}
         </div>
       `;
     })
     .join("");
 
   const gMap = new Map(state.simGroups.map((g) => [g.group_id, g]));
+
+  list.querySelectorAll("[data-sim-collapse]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const gid = el.dataset.simCollapse;
+      if (state.simCollapsedIds.has(gid)) state.simCollapsedIds.delete(gid);
+      else state.simCollapsedIds.add(gid);
+      renderSimilarGroupCards();
+    });
+  });
 
   list.querySelectorAll("[data-sim-switch-keep]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2498,9 +2523,24 @@ function bindEvents() {
     state.simPage = 1;
     loadSimilarGroups();
   });
+  $("simExcludeGif").addEventListener("change", (e) => {
+    state.simExcludeGif = e.target.checked;
+    state.simPage = 1;
+    loadSimilarGroups();
+  });
   $("btnSimRefresh").addEventListener("click", () => {
     state.simPage = 1;
     loadSimilarGroups();
+  });
+  $("btnSimToggleAllCollapse").addEventListener("click", () => {
+    const allCollapsed =
+      state.simGroups.length > 0 && state.simGroups.every((g) => state.simCollapsedIds.has(g.group_id));
+    if (allCollapsed) {
+      state.simCollapsedIds.clear();
+    } else {
+      state.simGroups.forEach((g) => state.simCollapsedIds.add(g.group_id));
+    }
+    renderSimilarGroupCards();
   });
   $("btnSimRecycleAll").addEventListener("click", async () => {
     if (!state.simRedundantIds.length) return;

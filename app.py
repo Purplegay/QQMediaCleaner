@@ -1376,13 +1376,15 @@ def make_handler(state: AppState):
             if path == "/api/ai/similar":
                 threshold = max(0.80, min(0.995, float((qs.get("threshold") or ["0.95"])[0] or 0.95)))
                 hide_vt = (qs.get("hide_video_thumbs") or ["1"])[0] == "1"
+                exclude_gif = (qs.get("exclude_gif") or ["1"])[0] == "1"
                 page = max(1, int((qs.get("page") or ["1"])[0] or 1))
                 page_size = min(50, max(5, int((qs.get("page_size") or ["20"])[0] or 20)))
                 with state.lock:
                     items_ref = [
                         it
                         for it in state.items
-                        if not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True)
+                        if (not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True))
+                        and (not exclude_gif or ((it.get("ext") or "").lower() not in (".gif", ".webp") and it.get("category") != "Emoji"))
                     ]
                     favs = set(state.favorites.keys())
                 try:
