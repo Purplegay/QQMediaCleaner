@@ -971,14 +971,18 @@ function renderMediaGrid() {
       clearTimeout(state.hoverTimer);
       state.hoverTimer = setTimeout(() => {
         if (!$("previewModal").classList.contains("hidden")) return;
-        openHoverLightbox(item);
+        openHoverLightbox(item, box, card);
       }, Math.round(state.hoverPreviewSec * 1000));
     });
 
-    box.addEventListener("mouseleave", () => {
+    box.addEventListener("mouseleave", (e) => {
       card.classList.remove("edge-hover");
       clearTimeout(state.hoverTimer);
       state.hoverTimer = null;
+      const overlay = $("hoverOriginOverlay");
+      if (overlay && !overlay.classList.contains("hidden") && overlay.contains(e.relatedTarget)) {
+        return;
+      }
       closeHoverLightbox();
     });
 
@@ -1007,7 +1011,7 @@ function renderMediaGrid() {
   });
 }
 
-function openHoverLightbox(item) {
+function openHoverLightbox(item, thumbBox = null, cardEl = null) {
   const box = $("hoverLightbox");
   const stage = $("hoverLightboxStage");
   const keyParam = item.media_key ? `&k=${encodeURIComponent(item.media_key)}` : "";
@@ -1021,11 +1025,79 @@ function openHoverLightbox(item) {
     <span>${escapeHtml(item.filename)}</span>
     <span>${formatBytes(item.total_size)} · ${escapeHtml(item.month || "")}${item.ai_score !== undefined ? ` · AI ${item.ai_score}%` : ""}</span>
   `;
+
+  // Float action icons at the exact original thumbnail screen position
+  const overlay = $("hoverOriginOverlay");
+  if (overlay && thumbBox) {
+    const rect = thumbBox.getBoundingClientRect();
+    const isSel = state.selectedIds.has(item.id);
+    overlay.style.left = `${rect.left}px`;
+    overlay.style.top = `${rect.top}px`;
+    overlay.style.width = `${rect.width}px`;
+    overlay.style.height = `${rect.height}px`;
+    overlay.innerHTML = `
+      <label class="media-check" title="标记选中">
+        <input type="checkbox" id="hoverOrigChk" ${isSel ? "checked" : ""} />
+      </label>
+      <button type="button" class="media-fav-btn ${item.is_favorite ? "active" : ""}" id="hoverOrigFav" title="${item.is_favorite ? "取消收藏" : "加入收藏"}">${item.is_favorite ? "★" : "☆"}</button>
+      <div class="media-quick-actions">
+        <button type="button" class="quick-act-btn quick-act-recycle" id="hoverOrigRecycle" title="移入回收站">♻</button>
+        <button type="button" class="quick-act-btn quick-act-delete" id="hoverOrigDelete" title="彻底删除">✕</button>
+      </div>
+    `;
+    overlay.classList.remove("hidden");
+
+    overlay.onmouseleave = () => closeHoverLightbox();
+    overlay.onclick = (e) => {
+      if (e.target === overlay) {
+        closeHoverLightbox();
+        openPreview(item);
+      }
+    };
+    $("hoverOrigChk").onchange = (e) => {
+      const checked = e.target.checked;
+      if (checked) state.selectedIds.add(item.id);
+      else state.selectedIds.delete(item.id);
+      if (cardEl) {
+        cardEl.classList.toggle("selected", checked);
+        const origChk = cardEl.querySelector(".item-chk");
+        if (origChk) origChk.checked = checked;
+      }
+      updateActionBar();
+    };
+    $("hoverOrigFav").onclick = async (e) => {
+      e.stopPropagation();
+      const nextFav = !item.is_favorite;
+      await toggleFavorite([item.id], nextFav);
+      item.is_favorite = nextFav;
+      const favBtn = $("hoverOrigFav");
+      if (favBtn) {
+        favBtn.classList.toggle("active", nextFav);
+        favBtn.textContent = nextFav ? "★" : "☆";
+      }
+    };
+    $("hoverOrigRecycle").onclick = async (e) => {
+      e.stopPropagation();
+      closeHoverLightbox();
+      await performDelete([item.id], false);
+    };
+    $("hoverOrigDelete").onclick = async (e) => {
+      e.stopPropagation();
+      closeHoverLightbox();
+      await performDelete([item.id], true);
+    };
+  }
+
   box.classList.remove("hidden");
 }
 
 function closeHoverLightbox() {
   const box = $("hoverLightbox");
+  const overlay = $("hoverOriginOverlay");
+  if (overlay) {
+    overlay.classList.add("hidden");
+    overlay.innerHTML = "";
+  }
   if (!box || box.classList.contains("hidden")) return;
   $("hoverLightboxStage").innerHTML = "";
   box.classList.add("hidden");

@@ -570,6 +570,20 @@ body {
   border-top: 1px solid var(--border);
 }
 
+.hover-origin-overlay {
+  position: fixed;
+  z-index: 78;
+  pointer-events: auto;
+  border-radius: var(--radius);
+  border: 2px solid rgba(251, 191, 36, 0.72);
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.38);
+  background: rgba(15, 23, 42, 0.14);
+}
+
+.hover-origin-overlay .media-quick-actions {
+  opacity: 1;
+}
+
 .media-thumb-box {
   position: relative;
   width: 100%;
