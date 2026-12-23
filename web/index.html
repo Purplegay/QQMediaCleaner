@@ -137,11 +137,27 @@
         <!-- AI 视觉聚拢控制条（仅在 ai 视角显示） -->
         <div class="toolbar hidden" id="aiToolbar">
           <div class="toolbar-left">
-            <label class="checkbox-inline" style="gap:10px;">
-              <span>置信度阈值：<strong id="aiThresholdVal">65%</strong></span>
-              <input type="range" id="aiThresholdRange" min="40" max="95" step="5" value="65" style="width:140px;" />
+            <label class="checkbox-inline" style="gap:8px;">
+              <span>置信度：<strong id="aiThresholdVal">65%</strong></span>
+              <input type="range" id="aiThresholdRange" min="40" max="95" step="5" value="65" style="width:120px;" />
             </label>
-            <input type="search" id="aiCustomQuery" class="input input-sm" style="width:200px;" placeholder="自定义搜图（如：自拍/猫/游戏）..." />
+            <select id="aiSort" class="select">
+              <option value="score_desc">AI 置信度最高</option>
+              <option value="size_desc">体积最大优先</option>
+              <option value="size_asc">体积最小优先</option>
+              <option value="time_desc">最新优先</option>
+              <option value="time_asc">最早优先</option>
+            </select>
+            <select id="aiMediaType" class="select">
+              <option value="all">全部类型</option>
+              <option value="image">仅图片</option>
+              <option value="video">仅视频/封面</option>
+            </select>
+            <label class="checkbox-inline" style="color:#fbbf24;">
+              <input type="checkbox" id="aiOnlyFav" />
+              <span>★ 仅收藏</span>
+            </label>
+            <input type="search" id="aiCustomQuery" class="input input-sm" style="width:165px;" placeholder="自定义搜图（猫/游戏）..." />
             <button class="btn btn-sm btn-primary" id="btnAiRunQuery">聚拢</button>
           </div>
           <div class="toolbar-right">

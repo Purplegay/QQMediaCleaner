@@ -26,6 +26,9 @@ const state = {
   pendingAssignIds: [],
   aiPreset: "beauty",
   aiThreshold: 0.65,
+  aiSort: "score_desc",
+  aiMediaType: "all",
+  aiOnlyFav: false,
   aiCustomQuery: "",
   aiStatus: null,
   aiPollTimer: null,
@@ -938,9 +941,21 @@ function renderAiSidebar(container) {
     ${presets
       .map((p) => {
         const barPct = p.total_bytes > 0 ? Math.max(4, Math.round((p.total_bytes / maxPresetBytes) * 100)) : 0;
+        const iconMap = {
+          beauty: ["美", "linear-gradient(135deg,#ec4899,#8b5cf6)"],
+          anime: ["漫", "linear-gradient(135deg,#a855f7,#6366f1)"],
+          game: ["游", "linear-gradient(135deg,#06b6d4,#2563eb)"],
+          meme: ["梗", "linear-gradient(135deg,#f59e0b,#ea580c)"],
+          screenshot: ["截", "#475569"],
+          life_people: ["人", "linear-gradient(135deg,#10b981,#0d9488)"],
+          pet: ["宠", "linear-gradient(135deg,#fb923c,#db2777)"],
+          food: ["食", "linear-gradient(135deg,#f97316,#dc2626)"],
+          scenery: ["景", "linear-gradient(135deg,#22c55e,#0284c7)"],
+        };
+        const [ico, bg] = iconMap[p.id] || ["AI", "#334155"];
         return `
       <div class="group-item ${!state.aiCustomQuery && state.aiPreset === p.id ? "active" : ""}" data-ai-preset="${escapeHtml(p.id)}">
-        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:${p.id === "beauty" ? "linear-gradient(135deg,#ec4899,#8b5cf6)" : "#334155"};font-weight:700;">${p.id === "beauty" ? "美" : "AI"}</div>
+        <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:${bg};font-weight:700;">${ico}</div>
         <div class="group-info">
           <div class="group-name-row"><span class="group-name">${escapeHtml(p.label)}</span></div>
           <div class="group-sub">阈值 ≥${Math.round(state.aiThreshold * 100)}% 实时聚拢</div>
@@ -995,6 +1010,9 @@ async function loadAiItems() {
     preset: state.aiPreset,
     q: state.aiCustomQuery,
     threshold: String(state.aiThreshold),
+    sort: state.aiSort,
+    media_type: state.aiMediaType,
+    only_fav: state.aiOnlyFav ? "1" : "0",
     page: String(state.page),
     page_size: String(state.pageSize),
   });
@@ -1341,6 +1359,21 @@ function bindEvents() {
     state.page = 1;
     clearTimeout(aiRangeTimer);
     aiRangeTimer = setTimeout(() => refreshAiStatus(true), 120);
+  });
+  $("aiSort").addEventListener("change", (e) => {
+    state.aiSort = e.target.value;
+    state.page = 1;
+    loadAiItems();
+  });
+  $("aiMediaType").addEventListener("change", (e) => {
+    state.aiMediaType = e.target.value;
+    state.page = 1;
+    loadAiItems();
+  });
+  $("aiOnlyFav").addEventListener("change", (e) => {
+    state.aiOnlyFav = e.target.checked;
+    state.page = 1;
+    loadAiItems();
   });
   $("btnAiRunQuery").addEventListener("click", () => {
     state.aiCustomQuery = $("aiCustomQuery").value.trim();

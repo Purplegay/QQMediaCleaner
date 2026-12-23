@@ -17,22 +17,23 @@ PRESETS: dict[str, dict[str, Any]] = {
     "beauty": {
         "label": "美女 / 人像写真",
         "positive": [
-            "a photo of a beautiful young woman",
-            "portrait photography of a pretty Asian woman",
-            "a female selfie photo of a young girl",
-            "a fashion portrait of a stylish woman",
-            "a cosplay photo of a pretty young woman",
+            "a high quality real photo of a beautiful young woman",
+            "portrait photography of a pretty Asian girl",
+            "a real female selfie photo of a young woman",
+            "a fashion portrait photography of a stylish woman",
+            "a real cosplay photo of a pretty young woman",
         ],
         "negative": [
             "a computer screenshot of chat messages or text",
-            "a funny internet meme sticker with text",
-            "a photo of a man or male portrait",
+            "a funny internet meme sticker with text or panda face",
+            "a photo of a man, boy, or male portrait",
             "a photo of food or meal on a table",
             "a photo of a cat or dog pet",
             "a landscape scenery or building without people",
             "a document, receipt, QR code, or chart",
             "a video game screenshot or software UI",
-            "an anime cartoon illustration drawing",
+            "an anime cartoon illustration or 2D drawing",
+            "a low resolution emoticon sticker",
         ],
     },
     "anime": {
@@ -47,6 +48,62 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a computer screenshot of text or chat UI",
             "a photo of food or scenery",
             "a document or chart",
+        ],
+    },
+    "game": {
+        "label": "游戏截图 / 战绩界面",
+        "positive": [
+            "a video game screenshot with HUD, health bar, or game menu",
+            "PC or mobile game gameplay screenshot or scoreboard",
+            "3D video game character scene screenshot",
+        ],
+        "negative": [
+            "a real life portrait photograph of a person",
+            "a photo of food or restaurant dish",
+            "a chat app text message screenshot",
+            "a real nature landscape photo",
+            "a photo of a cat or dog",
+        ],
+    },
+    "meme": {
+        "label": "梗图 / 沙雕表情包",
+        "positive": [
+            "a funny internet meme image with big caption text",
+            "a cartoon reaction sticker or funny emoticon",
+            "a humorous reaction meme picture",
+        ],
+        "negative": [
+            "a clean real life portrait photography of a woman",
+            "a natural landscape scenery photograph",
+            "a photo of delicious food",
+            "a software code editor or document screenshot",
+        ],
+    },
+    "screenshot": {
+        "label": "聊天截图 / 文字文档",
+        "positive": [
+            "a computer or phone screenshot of text, chat window, or software UI",
+            "a photo of a document, code editor, table, or QR code",
+        ],
+        "negative": [
+            "a real life portrait photo of a person",
+            "a landscape nature photo",
+            "a photo of food",
+            "an anime character artwork",
+        ],
+    },
+    "life_people": {
+        "label": "生活合照 / 真人人像",
+        "positive": [
+            "a real life group photo of friends or family",
+            "a casual everyday photograph of people outdoors or indoors",
+        ],
+        "negative": [
+            "a computer screenshot of text or UI",
+            "an anime cartoon illustration",
+            "a funny internet meme with text",
+            "a video game screenshot",
+            "a photo of food without people",
         ],
     },
     "pet": {
@@ -86,19 +143,6 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a computer screenshot of text",
             "a photo of food",
             "an internet meme",
-        ],
-    },
-    "screenshot": {
-        "label": "聊天截图 / 文字文档",
-        "positive": [
-            "a computer or phone screenshot of text, chat window, or software UI",
-            "a photo of a document, code editor, table, or QR code",
-        ],
-        "negative": [
-            "a real life portrait photo of a person",
-            "a landscape nature photo",
-            "a photo of food",
-            "an anime character artwork",
         ],
     },
 }
@@ -475,6 +519,10 @@ class LocalAIClusterEngine:
         preset: str = "beauty",
         custom_query: str = "",
         threshold: float = 0.65,
+        sort_by: str = "score_desc",
+        media_type: str = "all",
+        only_fav: bool = False,
+        favorites: set[str] | None = None,
         page: int = 1,
         page_size: int = 60,
     ) -> dict[str, Any]:
@@ -530,12 +578,27 @@ class LocalAIClusterEngine:
         probs = np.where(pos_best >= 0.20, probs, probs * 0.5)
 
         hits: list[tuple[float, dict[str, Any]]] = []
+        fav_set = favorites or set()
         for score, it in zip(probs, matched_items):
             sc = float(score)
-            if sc >= threshold:
-                hits.append((sc, it))
+            if sc < threshold:
+                continue
+            if media_type != "all" and it.get("media_type") != media_type:
+                continue
+            if only_fav and it.get("media_key") not in fav_set:
+                continue
+            hits.append((sc, it))
 
-        hits.sort(key=lambda x: x[0], reverse=True)
+        if sort_by == "size_desc":
+            hits.sort(key=lambda x: (x[1].get("total_size", 0), x[0]), reverse=True)
+        elif sort_by == "size_asc":
+            hits.sort(key=lambda x: (x[1].get("total_size", 0), -x[0]))
+        elif sort_by == "time_desc":
+            hits.sort(key=lambda x: (x[1].get("mtime", 0.0), x[0]), reverse=True)
+        elif sort_by == "time_asc":
+            hits.sort(key=lambda x: (x[1].get("mtime", 0.0), -x[0]))
+        else:
+            hits.sort(key=lambda x: x[0], reverse=True)
         total = len(hits)
         total_bytes = sum(it.get("total_size", 0) for _sc, it in hits)
         start = (page - 1) * page_size

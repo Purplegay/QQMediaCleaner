@@ -947,6 +947,9 @@ def make_handler(state: AppState):
                 preset = (qs.get("preset") or ["beauty"])[0]
                 custom_q = (qs.get("q") or [""])[0]
                 threshold = max(0.1, min(0.99, float((qs.get("threshold") or ["0.65"])[0] or 0.65)))
+                sort_by = (qs.get("sort") or ["score_desc"])[0]
+                media_type = (qs.get("media_type") or ["all"])[0]
+                only_fav = (qs.get("only_fav") or ["0"])[0] == "1"
                 page = max(1, int((qs.get("page") or ["1"])[0] or 1))
                 page_size = min(200, max(10, int((qs.get("page_size") or ["60"])[0] or 60)))
                 with state.lock:
@@ -958,6 +961,10 @@ def make_handler(state: AppState):
                         preset=preset,
                         custom_query=custom_q,
                         threshold=threshold,
+                        sort_by=sort_by,
+                        media_type=media_type,
+                        only_fav=only_fav,
+                        favorites=favs,
                         page=page,
                         page_size=page_size,
                     )
