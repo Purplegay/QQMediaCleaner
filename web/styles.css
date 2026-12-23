@@ -349,6 +349,25 @@ body {
   color: var(--text-muted);
 }
 
+.pull-refresh-bar {
+  height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(90deg, rgba(236, 72, 153, 0.16), rgba(59, 130, 246, 0.18));
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  transition: height 0.16s ease;
+  flex-shrink: 0;
+}
+
+.pull-refresh-bar.ready {
+  color: #fde68a;
+  background: linear-gradient(90deg, rgba(236, 72, 153, 0.28), rgba(139, 92, 246, 0.3));
+}
+
 /* Media Grid */
 .media-grid {
   flex: 1;

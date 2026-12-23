@@ -2047,6 +2047,48 @@ async function loadDiscoverFeed(append = false) {
   }
 }
 
+async function triggerPullToRefresh() {
+  const bar = $("pullRefreshBar");
+  const txt = $("pullRefreshText");
+  if (bar) {
+    bar.style.height = "36px";
+    bar.classList.add("ready");
+  }
+  if (txt) txt.textContent = "↻ 正在刷新...";
+
+  try {
+    if (state.sidebarMode === "discover") {
+      state.recSeed = Math.floor(Math.random() * 1000000) + 1;
+      state.recPage = 1;
+      await loadDiscoverFeed();
+      showToast("🔄 下拉已为你换一批新推荐！");
+    } else if (state.sidebarMode === "ai") {
+      state.page = 1;
+      await refreshAiStatus(true);
+      showToast("🔄 已刷新当前 AI 聚拢");
+    } else if (state.sidebarMode === "similar") {
+      state.simPage = 1;
+      await loadSimilarGroups();
+      showToast("🔄 已重新比对相似图");
+    } else if (state.sidebarMode === "session") {
+      state.sessionPage = 1;
+      await loadSessions();
+      showToast("🔄 已刷新连发会话");
+    } else {
+      state.page = 1;
+      await loadItems();
+      showToast("🔄 已刷新当前列表");
+    }
+  } finally {
+    setTimeout(() => {
+      if (bar) {
+        bar.style.height = "0px";
+        bar.classList.remove("ready");
+      }
+    }, 260);
+  }
+}
+
 async function triggerLoadNextPageOnScroll() {
   if (!state.infiniteScroll || !state.hasMorePages || state.isLoadingMore) return;
   state.isLoadingMore = true;
@@ -2781,6 +2823,124 @@ function bindEvents() {
   bindInfiniteScroll($("mediaGrid"));
   bindInfiniteScroll($("recMasonryWrap"));
   bindInfiniteScroll($("similarList"));
+
+  // Pull-to-refresh at top (supports both mouse wheel overscroll at top & touch drag)
+  let wheelPullAccum = 0;
+  let wheelResetTimer = null;
+  let isPullRefreshing = false;
+  const WHEEL_THRESHOLD = 280;
+
+  const bindPullToRefresh = (el) => {
+    if (!el) return;
+    el.addEventListener(
+      "wheel",
+      (e) => {
+        if (isPullRefreshing) return;
+        if (el.scrollTop <= 0 && e.deltaY < 0) {
+          wheelPullAccum += Math.abs(e.deltaY);
+          const ratio = Math.min(1, wheelPullAccum / WHEEL_THRESHOLD);
+          const bar = $("pullRefreshBar");
+          const txt = $("pullRefreshText");
+          if (bar) {
+            bar.style.height = `${Math.round(ratio * 38)}px`;
+            bar.classList.toggle("ready", ratio >= 1);
+          }
+          if (txt) {
+            txt.textContent =
+              ratio >= 1
+                ? state.sidebarMode === "discover"
+                  ? "↻ 触发换一批！"
+                  : "↻ 触发刷新！"
+                : state.sidebarMode === "discover"
+                ? "↓ 继续向上滚轮换一批..."
+                : "↓ 继续向上滚轮刷新...";
+          }
+          clearTimeout(wheelResetTimer);
+          if (wheelPullAccum >= WHEEL_THRESHOLD) {
+            wheelPullAccum = 0;
+            isPullRefreshing = true;
+            triggerPullToRefresh().finally(() => {
+              setTimeout(() => {
+                isPullRefreshing = false;
+              }, 500);
+            });
+          } else {
+            wheelResetTimer = setTimeout(() => {
+              wheelPullAccum = 0;
+              if (bar && !isPullRefreshing) {
+                bar.style.height = "0px";
+                bar.classList.remove("ready");
+              }
+            }, 420);
+          }
+        } else if (wheelPullAccum > 0) {
+          wheelPullAccum = 0;
+          const bar = $("pullRefreshBar");
+          if (bar && !isPullRefreshing) {
+            bar.style.height = "0px";
+            bar.classList.remove("ready");
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    let touchStartY = 0;
+    let touchPull = 0;
+    el.addEventListener(
+      "touchstart",
+      (e) => {
+        if (el.scrollTop <= 0 && e.touches.length === 1) {
+          touchStartY = e.touches[0].clientY;
+          touchPull = 0;
+        }
+      },
+      { passive: true }
+    );
+    el.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!touchStartY || isPullRefreshing) return;
+        const dy = e.touches[0].clientY - touchStartY;
+        if (el.scrollTop <= 0 && dy > 10) {
+          touchPull = dy;
+          const ratio = Math.min(1, dy / 90);
+          const bar = $("pullRefreshBar");
+          const txt = $("pullRefreshText");
+          if (bar) {
+            bar.style.height = `${Math.round(ratio * 40)}px`;
+            bar.classList.toggle("ready", ratio >= 1);
+          }
+          if (txt) {
+            txt.textContent = ratio >= 1 ? "↻ 松手立即刷新" : "↓ 下拉刷新";
+          }
+        }
+      },
+      { passive: true }
+    );
+    el.addEventListener("touchend", () => {
+      if (touchPull >= 90 && !isPullRefreshing) {
+        isPullRefreshing = true;
+        triggerPullToRefresh().finally(() => {
+          setTimeout(() => {
+            isPullRefreshing = false;
+          }, 500);
+        });
+      } else if (!isPullRefreshing) {
+        const bar = $("pullRefreshBar");
+        if (bar) {
+          bar.style.height = "0px";
+          bar.classList.remove("ready");
+        }
+      }
+      touchStartY = 0;
+      touchPull = 0;
+    });
+  };
+  bindPullToRefresh($("mediaGrid"));
+  bindPullToRefresh($("recMasonryWrap"));
+  bindPullToRefresh($("similarList"));
+  bindPullToRefresh($("sessionList"));
 
   // Topbar Discover Feed, My Favorites & Built-in Trash Bin
   $("btnDiscoverFeed").addEventListener("click", () => switchSidebarMode("discover"));
