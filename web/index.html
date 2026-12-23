@@ -11,9 +11,14 @@
     <!-- 顶部栏 -->
     <header class="topbar">
       <div class="brand">
-        <div class="platform-switch" id="platformSwitch" role="group" aria-label="切换媒体数据源">
+        <div class="quick-switch platform-switch" id="platformSwitch" role="group" aria-label="切换媒体数据源">
           <button type="button" data-platform="qq" disabled>QQ</button>
           <button type="button" data-platform="wechat" disabled>微信</button>
+        </div>
+        <div class="quick-switch" id="mediaTypeSwitch" role="group" aria-label="筛选媒体类型">
+          <button type="button" value="all" aria-pressed="true" disabled>全部</button>
+          <button type="button" value="image" aria-pressed="false" disabled>照片</button>
+          <button type="button" value="video" aria-pressed="false" disabled>视频</button>
         </div>
         <div>
           <h1>媒体清理器</h1>

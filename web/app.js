@@ -941,6 +941,7 @@ function openMyFavoritesView() {
   $("filterOnlyFav").checked = true;
   $("filterOnlyDup").checked = false;
   $("filterMediaType").value = "all";
+  syncMediaTypeSwitch();
   $("filterMonth").value = "all";
   $("filterMinMb").value = "0";
   $("itemSearchInput").value = "";
@@ -1106,6 +1107,7 @@ async function deleteTrashPermanent(trashIds, deleteAll) {
 
 function applySummary(summary, opts = {}) {
   state.summary = summary;
+  syncMediaTypeSwitch();
   const wx = summary.platform === "wechat";
   const account = summary.account_dir?.split(/[\\/]/).pop();
   renderPlatformSwitch();
@@ -1515,7 +1517,43 @@ function renderMonthGroupList(container) {
   });
 }
 
+function syncMediaTypeSwitch() {
+  const group = $("mediaTypeSwitch");
+  group.classList.toggle("hidden", ["session", "discover", "similar"].includes(state.sidebarMode));
+  const type = state.sidebarMode === "ai" ? state.aiMediaType : state.mediaType;
+  for (const button of group.children) {
+    button.disabled = !state.summary;
+    button.setAttribute("aria-pressed", String(button.value === type));
+  }
+}
+
+function changeMediaType(type) {
+  const ai = state.sidebarMode === "ai";
+  if (type === (ai ? state.aiMediaType : state.mediaType)) return;
+  if (ai) {
+    state.aiMediaType = type;
+    $("aiMediaType").value = type;
+    savePrefs({ ai_media_type: type });
+  } else {
+    state.mediaType = type;
+    $("filterMediaType").value = type;
+    savePrefs({ filter_media_type: type });
+  }
+  syncMediaTypeSwitch();
+  state.page = 1;
+  state.hasMorePages = false;
+  $("pagination").classList.add("hidden");
+  $("mediaGrid").scrollTop = 0;
+  if (ai) loadAiItems();
+  else loadItems();
+}
+
+// Both views share one grid. Ignore a late response from a previous filter or page.
+let gridRequest = 0;
+
 async function loadItems(append = false) {
+  if (!["source", "feature", "month"].includes(state.sidebarMode)) return;
+  const request = ++gridRequest;
   const qs = new URLSearchParams({
     source_id: state.sidebarMode === "source" ? state.activeSourceId : "all",
     group_type: state.sidebarMode === "source" && state.activeSourceId === "all" ? state.groupType : "all",
@@ -1535,6 +1573,7 @@ async function loadItems(append = false) {
   });
 
   const data = await apiGet(`/api/items?${qs.toString()}`);
+  if (request !== gridRequest) return;
   const incoming = data.items || [];
   state.currentItems = append ? [...state.currentItems, ...incoming] : incoming;
   state.allFilteredIds = data.all_ids || [];
@@ -2301,6 +2340,8 @@ async function performDelete(ids, permanent) {
 
 function switchSidebarMode(mode) {
   state.sidebarMode = mode;
+  gridRequest++;
+  syncMediaTypeSwitch();
   $("sidebarModeTabs").querySelectorAll(".mode-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === mode);
   });
@@ -2964,6 +3005,8 @@ function renderAiSidebar(container) {
 }
 
 async function loadAiItems(append = false) {
+  if (state.sidebarMode !== "ai") return;
+  const request = ++gridRequest;
   const qs = new URLSearchParams({
     preset: state.aiPreset,
     q: state.aiCustomQuery,
@@ -2978,6 +3021,7 @@ async function loadAiItems(append = false) {
     page_size: String(state.pageSize),
   });
   const data = await apiGet(`/api/ai/query?${qs.toString()}`);
+  if (request !== gridRequest) return;
   const incoming = data.items || [];
   state.currentItems = append ? [...state.currentItems, ...incoming] : incoming;
   state.allFilteredIds = data.all_ids || [];
@@ -3234,11 +3278,11 @@ function bindEvents() {
     state.page = 1;
     loadItems();
   };
-  $("filterMediaType").addEventListener("change", (e) => {
-    state.mediaType = e.target.value;
-    savePrefs({ filter_media_type: state.mediaType });
-    reloadFromFirst();
-  });
+  for (const button of $("mediaTypeSwitch").children) {
+    button.addEventListener("click", () => changeMediaType(button.value));
+  }
+  $("filterMediaType").addEventListener("change", e => changeMediaType(e.target.value));
+  $("aiMediaType").addEventListener("change", e => changeMediaType(e.target.value));
   $("filterMonth").addEventListener("change", (e) => {
     state.month = e.target.value;
     reloadFromFirst();
@@ -3388,12 +3432,6 @@ function bindEvents() {
   $("aiMinKb").addEventListener("change", (e) => {
     state.aiMinKb = e.target.value;
     savePrefs({ ai_min_kb: state.aiMinKb });
-    state.page = 1;
-    loadAiItems();
-  });
-  $("aiMediaType").addEventListener("change", (e) => {
-    state.aiMediaType = e.target.value;
-    savePrefs({ ai_media_type: state.aiMediaType });
     state.page = 1;
     loadAiItems();
   });
@@ -4008,6 +4046,7 @@ function bindEvents() {
       });
       applySummary(res.state);
       state.sidebarMode = "source";
+      syncMediaTypeSwitch();
       state.activeSourceId = res.source_id;
       state.page = 1;
       renderGroupList();

@@ -54,11 +54,12 @@ body {
 
 .brand {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
 
-.platform-switch {
+.quick-switch {
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -69,7 +70,7 @@ body {
   background: var(--bg);
 }
 
-.platform-switch > * {
+.quick-switch > * {
   background: transparent;
   color: #b5c5d9;
   border: 0;
@@ -80,9 +81,11 @@ body {
   cursor: pointer;
 }
 
-.platform-switch > :hover { background: var(--bg-hover); color: #fff; }
-.platform-switch > :focus-visible { outline: 2px solid #93c5fd; }
-.platform-switch > :disabled { cursor: wait; opacity: 0.65; }
+.quick-switch > :hover { background: var(--bg-hover); color: #fff; }
+.quick-switch > :focus-visible { outline: 2px solid #93c5fd; }
+.quick-switch > :disabled { cursor: wait; opacity: 0.65; }
+#mediaTypeSwitch button { min-width: 50px; }
+#mediaTypeSwitch [aria-pressed="true"] { background: #475569; color: white; }
 .platform-switch [data-platform="qq"].active { background: #2563eb; color: white; }
 .platform-switch [data-platform="wechat"].active { background: #10805e; color: white; }
 .platform-switch select { width: 74px; padding-left: 8px; color-scheme: dark; }
