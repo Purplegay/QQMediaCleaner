@@ -311,13 +311,93 @@ async function init() {
         include_emoji: Boolean(prefs.include_emoji),
         include_file_media: Boolean(prefs.include_file_media),
       });
+    } else if (state.accounts.length) {
+      $("activeAccount").textContent = "请选择 QQ 或微信";
     } else {
+      $("activeAccount").textContent = "未检测到本机账号";
       $("btnConfig").click();
     }
   } catch (err) {
     $("btnConfig").click();
     $("sourceFeedback").textContent = err.message;
     showToast(`初始化失败：${err.message}`);
+  } finally {
+    renderPlatformSwitch();
+  }
+}
+
+function renderPlatformSwitch() {
+  const current = state.summary?.is_demo ? null : state.summary;
+  const controls = ["qq", "wechat"].map(platform => {
+    const label = platform === "qq" ? "QQ" : "微信";
+    const accounts = state.accounts.filter(a => a.platform === platform);
+    const active = current?.platform === platform;
+    const multi = accounts.length > 1;
+    const control = document.createElement(multi ? "select" : "button");
+    control.dataset.platform = platform;
+    control.classList.toggle("active", active);
+    if (multi) {
+      control.setAttribute("aria-label", `切换${label}账号`);
+      control.add(new Option(label, ""));
+      control.options[0].disabled = true;
+      for (const acc of accounts) {
+        const prefix = current?.account_dir === acc.account_dir ? "当前 · " : "";
+        control.add(new Option(`${prefix}${acc.uin} — ${acc.account_dir}`, acc.account_dir));
+      }
+      control.selectedIndex = 0;
+      control.onchange = () => {
+        const account = accounts.find(a => a.account_dir === control.value);
+        control.selectedIndex = 0;
+        if (account) switchAccount(account);
+      };
+    } else {
+      control.type = "button";
+      control.textContent = label;
+      control.setAttribute("aria-pressed", String(active));
+      control.onclick = () => {
+        if (accounts.length) return switchAccount(accounts[0]);
+        $("btnConfig").click();
+        selectAccount("");
+        $("sourceHelp").open = true;
+        $("sourceFeedback").textContent = `未检测到${label}账号，请重新检测或手动指定目录。`;
+      };
+    }
+    control.title = multi ? `选择${label}账号` : active ? `当前正在查看${label}` : `切换到${label}`;
+    return control;
+  });
+  $("platformSwitch").replaceChildren(...controls);
+}
+
+async function switchAccount(account, config = null) {
+  const progress = $("sourceProgress");
+  if (progress.open) return;
+  const active = state.summary;
+  if (!config && !active?.is_demo && active?.account_dir === account.account_dir) return;
+  const prefs = loadSavedPrefs();
+  // A shortcut uses saved settings, never unconfirmed edits in the configuration form.
+  const scanCfg = config || {
+    account_dir: account.account_dir,
+    decrypted_db_dir: prefs.decrypted_db_dir ?? active?.decrypted_db_dir ?? "",
+    mapping_json_path: prefs.mapping_json_path ?? active?.mapping_json_path ?? "",
+    merge_thumbs: prefs.merge_thumbs ?? active?.merge_thumbs ?? true,
+    include_emoji: prefs.include_emoji ?? active?.include_emoji ?? false,
+    include_file_media: prefs.include_file_media ?? active?.include_file_media ?? false,
+  };
+  $("sourceProgressText").textContent = `正在切换到 ${account.platform === "wechat" ? "微信" : "QQ"} · ${account.uin}`;
+  progress.showModal();
+  try {
+    const summary = await apiPost("/api/scan", scanCfg);
+    savePrefs({
+      ...scanCfg,
+      account_dir: summary.account_dir,
+      [summary.platform + "_dir"]: summary.account_dir,
+    });
+    // Reset selections, preview lists and pending requests from the previous account.
+    window.location.reload();
+  } catch (err) {
+    progress.close();
+    if (config) throw err;
+    showToast(`切换失败：${err.message}。可在「数据源」重新检测。`);
   }
 }
 
@@ -356,6 +436,7 @@ async function detectAccounts(base = "") {
   }
   const candidates = base ? [...found, ...state.accounts] : found;
   state.accounts = [...new Map(candidates.map(a => [a.account_dir, a])).values()];
+  if (!$("configModal").classList.contains("hidden")) renderPlatformSwitch();
   const wxCount = state.accounts.filter(a => a.platform === "wechat").length;
   $("accountCount").textContent = `已检测到 QQ ${state.accounts.length - wxCount} 个 · 微信 ${wxCount} 个`;
   sel.replaceChildren(new Option("请选择账号，或在下方指定目录", ""));
@@ -1027,8 +1108,7 @@ function applySummary(summary, opts = {}) {
   state.summary = summary;
   const wx = summary.platform === "wechat";
   const account = summary.account_dir?.split(/[\\/]/).pop();
-  $("platformIcon").textContent = wx ? "微" : "Q";
-  $("platformIcon").classList.toggle("wechat", wx);
+  renderPlatformSwitch();
   $("activeAccount").textContent = summary.is_demo ? "演示数据" : `${wx ? "微信" : "QQ"} · ${account}`;
   $("activeAccount").title = summary.account_dir || "";
   $("btnJunkClean").classList.toggle("hidden", wx);
@@ -3703,6 +3783,8 @@ function bindEvents() {
     showToast("已恢复默认设置");
   });
 
+  // A scan changes the active account on the server and cannot be dismissed mid-switch.
+  $("sourceProgress").addEventListener("cancel", e => e.preventDefault());
   // Demo & Config modal
   $("btnDemo").addEventListener("click", loadDemo);
   $("btnBannerDemo").addEventListener("click", loadDemo);
@@ -3761,15 +3843,8 @@ function bindEvents() {
       include_emoji: $("cfgIncludeEmoji").checked,
       include_file_media: $("cfgIncludeFile").checked,
     };
-    $("sourceFeedback").textContent = "正在扫描，首次计算文件摘要可能需要一些时间…";
-    const summary = await apiPost("/api/scan", scanCfg);
-    savePrefs({
-      ...scanCfg,
-      account_dir: summary.account_dir,
-      [summary.platform + "_dir"]: summary.account_dir,
-    });
-    // Clear the previous account's selections, preview lists and outstanding requests.
-    window.location.reload();
+    const account = state.accounts.find(a => a.account_dir === scanCfg.account_dir);
+    await switchAccount(account, scanCfg);
   });
 
   $("btnClosePreview").addEventListener("click", () => {

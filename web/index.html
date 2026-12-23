@@ -11,10 +11,13 @@
     <!-- 顶部栏 -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-icon" id="platformIcon">图</div>
+        <div class="platform-switch" id="platformSwitch" role="group" aria-label="切换媒体数据源">
+          <button type="button" data-platform="qq" disabled>QQ</button>
+          <button type="button" data-platform="wechat" disabled>微信</button>
+        </div>
         <div>
-          <h1>QQ 与微信媒体清理器</h1>
-          <p class="subtitle" id="activeAccount">自动检测本机账号</p>
+          <h1>媒体清理器</h1>
+          <p class="subtitle" id="activeAccount" aria-live="polite">自动检测本机账号</p>
         </div>
       </div>
 
@@ -86,7 +89,7 @@
         </div>
 
         <div class="group-list" id="groupList">
-          <div class="empty-hint">请在「数据源」中选择 QQ 或微信账号</div>
+          <div class="empty-hint">请在左上角选择 QQ 或微信账号</div>
         </div>
       </aside>
 
@@ -333,6 +336,11 @@
       <button class="btn btn-danger" id="btnDeletePermanent">彻底删除</button>
     </div>
   </div>
+
+  <dialog id="sourceProgress" aria-labelledby="sourceProgressText">
+    <strong id="sourceProgressText"></strong>
+    <div>正在扫描本机媒体，首次读取可能需要一些时间。</div>
+  </dialog>
 
   <!-- 数据源配置弹窗 -->
   <div class="modal-backdrop hidden" id="configModal">
