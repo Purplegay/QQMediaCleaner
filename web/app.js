@@ -269,7 +269,11 @@ function syncSourceTabVisibility(summary) {
 
 function applySummary(summary) {
   state.summary = summary;
-  state.featureGroups = [];
+  if (Array.isArray(summary.feature_groups)) {
+    state.featureGroups = summary.feature_groups;
+  } else if (summary.feature_groups === null) {
+    state.featureGroups = [];
+  }
   const stats = summary.stats || {};
   $("statTotalSize").textContent = formatBytes(stats.total_bytes || 0);
   $("statImageCount").textContent = String(stats.image_count || 0);
@@ -860,7 +864,7 @@ async function performDelete(ids, permanent) {
     ids.forEach((id) => state.selectedIds.delete(id));
     applySummary(res.state);
     if (state.sidebarMode === "ai") {
-      await loadAiItems();
+      await refreshAiStatus(true);
     } else if (state.sidebarMode === "session") {
       await loadSessions();
     } else {

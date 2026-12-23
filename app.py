@@ -138,6 +138,7 @@ class AppState:
                 "groups": self.groups,
                 "months": self.months,
                 "month_stats": self.month_stats,
+                "feature_groups": self.feature_groups,
                 "diagnostics": self.diagnostics,
             }
 
@@ -284,8 +285,6 @@ class AppState:
                     remaining.append(it)
                 self.items = remaining
                 self.item_by_id = {it["id"]: it for it in remaining}
-                self.feature_groups = None
-                self.feature_running = False
                 self._recompute_groups_locked()
 
         res["state"] = self.summary()
@@ -735,6 +734,11 @@ class AppState:
         self.group_by_id = {g["source_id"]: g for g in new_groups}
         self.months = sorted({it["month"] for it in self.items}, reverse=True)
         self.month_stats = self._compute_month_stats_locked()
+        if self.feature_groups is not None:
+            # Fast in-memory recount using cached feature_id on remaining items (no disk I/O!)
+            self.feature_groups = build_feature_groups(self.items)
+            self.feature_done = len(self.items)
+            self.feature_total = len(self.items)
         self.stats = {
             "item_count": len(self.items),
             "file_count": sum(1 + len(x.get("linked_thumbs", [])) for x in self.items),
