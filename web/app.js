@@ -58,6 +58,8 @@ const state = {
   simCollapsedIds: new Set(),
   simRedundantIds: [],
   simGroups: [],
+  previewList: [],
+  previewIndex: -1,
   hoverTimer: null,
   incrementalTimer: null,
   expandedAiParents: new Set(["beauty"]),
@@ -1228,7 +1230,7 @@ function renderMediaGrid() {
         updateActionBar();
         return;
       }
-      if (item) openPreview(item);
+      if (item) openPreview(item, state.currentItems);
     });
   });
 }
@@ -1363,8 +1365,27 @@ function clearSelection() {
   updateActionBar();
 }
 
-function openPreview(item) {
-  $("previewTitle").textContent = `${item.source_name || "未归属来源"} · ${item.filename}`;
+function openPreview(item, listContext = null) {
+  if (Array.isArray(listContext) && listContext.length > 0) {
+    state.previewList = listContext;
+    state.previewIndex = listContext.findIndex((x) => x.id === item.id);
+  } else if (state.previewList.length > 0 && state.previewList.some((x) => x.id === item.id)) {
+    state.previewIndex = state.previewList.findIndex((x) => x.id === item.id);
+  } else {
+    state.previewList = [item];
+    state.previewIndex = 0;
+  }
+
+  const idxText =
+    state.previewList.length > 1 && state.previewIndex >= 0
+      ? ` (${state.previewIndex + 1} / ${state.previewList.length})`
+      : "";
+  $("previewTitle").textContent = `${item.source_name || "未归属来源"} · ${item.filename}${idxText}`;
+
+  const canNav = state.previewList.length > 1;
+  $("btnPreviewPrev").classList.toggle("hidden", !canNav);
+  $("btnPreviewNext").classList.toggle("hidden", !canNav);
+
   const stage = $("previewStage");
   const keyParam = item.media_key ? `&k=${encodeURIComponent(item.media_key)}` : "";
   const mediaUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}&variant=ori`;
@@ -1442,6 +1463,15 @@ function openPreview(item) {
   };
 
   $("previewModal").classList.remove("hidden");
+}
+
+function navigatePreview(delta) {
+  if ($("previewModal").classList.contains("hidden")) return;
+  if (!state.previewList || state.previewList.length <= 1) return;
+  const len = state.previewList.length;
+  const nextIdx = (state.previewIndex + delta + len) % len;
+  state.previewIndex = nextIdx;
+  openPreview(state.previewList[nextIdx], state.previewList);
 }
 
 async function toggleFavorite(itemIds, favorite, folder = null) {
@@ -1708,9 +1738,17 @@ function renderSimilarGroupCards() {
   list.querySelectorAll("[data-sim-preview]").forEach((box) => {
     box.addEventListener("click", () => {
       const g = gMap.get(box.dataset.simGid);
-      const m = g?.members.find((x) => x.id === box.dataset.simPreview);
-      if (m) {
-        openPreview({ ...m, source_id: "unassigned", source_name: "相似图高清对比", path: "", linked_thumbs: [] });
+      if (!g) return;
+      const ctxList = g.members.map((m) => ({
+        ...m,
+        source_id: "unassigned",
+        source_name: m.is_keep ? "相似图对比 · 当前保留高清" : `相似图对比 · 相似度 ${m.sim_pct}%`,
+        path: "",
+        linked_thumbs: [],
+      }));
+      const target = ctxList.find((x) => x.id === box.dataset.simPreview);
+      if (target) {
+        openPreview(target, ctxList);
       }
     });
   });
@@ -1791,7 +1829,7 @@ async function loadDiscoverFeed() {
       box.addEventListener("click", () => {
         clearTimeout(state.hoverTimer);
         closeHoverLightbox();
-        openPreview(item);
+        openPreview(item, state.recItems);
       });
       box.addEventListener("mouseenter", () => {
         if (state.hoverPreviewSec <= 0) return;
@@ -2716,6 +2754,29 @@ function bindEvents() {
   $("btnClosePreview").addEventListener("click", () => {
     $("previewStage").innerHTML = "";
     $("previewModal").classList.add("hidden");
+  });
+  $("btnPreviewPrev").addEventListener("click", (e) => {
+    e.stopPropagation();
+    navigatePreview(-1);
+  });
+  $("btnPreviewNext").addEventListener("click", (e) => {
+    e.stopPropagation();
+    navigatePreview(1);
+  });
+  window.addEventListener("keydown", (e) => {
+    if ($("previewModal").classList.contains("hidden")) return;
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") {
+      e.preventDefault();
+      navigatePreview(-1);
+    } else if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") {
+      e.preventDefault();
+      navigatePreview(1);
+    } else if (e.key === "Escape") {
+      $("previewStage").innerHTML = "";
+      $("previewModal").classList.add("hidden");
+    }
   });
   $("previewModal").addEventListener("click", (e) => {
     if (e.target === $("previewModal")) {
