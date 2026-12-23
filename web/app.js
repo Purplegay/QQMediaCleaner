@@ -46,6 +46,10 @@ const state = {
   hoverPreviewSec: 1.2,
   trashExpireDays: 7,
   trashEntries: [],
+  recFavFolder: "all",
+  recMinKb: "100",
+  recPage: 1,
+  recItems: [],
   hoverTimer: null,
   incrementalTimer: null,
   expandedAiParents: new Set(["beauty"]),
@@ -350,7 +354,7 @@ function syncSourceTabVisibility(summary) {
 function updateFavoriteBadge(count, folders = null) {
   const btn = $("btnMyFavorites");
   if (btn) {
-    btn.textContent = `★ 我的收藏 (${count || 0})`;
+    btn.textContent = `★ 收藏 (${count || 0})`;
   }
   if (Array.isArray(folders)) {
     state.favFolders = folders;
@@ -370,6 +374,15 @@ function syncFavFolderSelects() {
         (f) => `<option value="${escapeHtml(f.name)}" ${f.name === state.targetFavFolder ? "selected" : ""}>★ ${escapeHtml(f.name)} (${f.count || 0})</option>`
       )
       .join("");
+  }
+  const recSel = $("recFavFolder");
+  if (recSel) {
+    recSel.innerHTML = [
+      `<option value="all" ${state.recFavFolder === "all" ? "selected" : ""}>✨ 综合全部收藏品味</option>`,
+      ...folders.map(
+        (f) => `<option value="${escapeHtml(f.name)}" ${state.recFavFolder === f.name ? "selected" : ""}>按「${escapeHtml(f.name)}」品味 (${f.count || 0})</option>`
+      ),
+    ].join("");
   }
 }
 
@@ -1398,6 +1411,8 @@ async function toggleFavorite(itemIds, favorite, folder = null) {
     );
     if (state.sidebarMode === "session") {
       await loadSessions();
+    } else if (state.sidebarMode === "discover") {
+      // card already dismissed cleanly in discover mode
     } else if (state.sidebarMode === "ai") {
       await loadAiItems();
     } else {
@@ -1430,6 +1445,8 @@ async function performDelete(ids, permanent) {
     applySummary(res.state);
     if (state.sidebarMode === "ai") {
       await refreshAiStatus(true);
+    } else if (state.sidebarMode === "discover") {
+      await loadDiscoverFeed();
     } else if (state.sidebarMode === "session") {
       await loadSessions();
     } else {
@@ -1452,14 +1469,17 @@ function switchSidebarMode(mode) {
   });
   const isSession = mode === "session";
   const isAi = mode === "ai";
+  const isDiscover = mode === "discover";
   $("groupTypeTabs").classList.toggle("hidden", mode !== "source");
-  $("groupSearchInput").classList.toggle("hidden", isSession || isAi);
-  document.querySelector(".main-panel > .toolbar").classList.toggle("hidden", isSession || isAi);
+  $("groupSearchInput").classList.toggle("hidden", isSession || isAi || isDiscover);
+  document.querySelector(".main-panel > .toolbar").classList.toggle("hidden", isSession || isAi || isDiscover);
   $("aiToolbar").classList.toggle("hidden", !isAi);
-  $("activeGroupBar").classList.toggle("hidden", isSession);
-  $("mediaGrid").classList.toggle("hidden", isSession);
+  $("recToolbar").classList.toggle("hidden", !isDiscover);
+  $("activeGroupBar").classList.toggle("hidden", isSession || isDiscover);
+  $("mediaGrid").classList.toggle("hidden", isSession || isDiscover);
   $("sessionToolbar").classList.toggle("hidden", !isSession);
   $("sessionList").classList.toggle("hidden", !isSession);
+  $("recMasonryWrap").classList.toggle("hidden", !isDiscover);
   if (!isAi && state.aiPollTimer) {
     clearInterval(state.aiPollTimer);
     state.aiPollTimer = null;
@@ -1469,6 +1489,11 @@ function switchSidebarMode(mode) {
     renderFavFolderBar();
     renderGroupList();
     loadSessions();
+  } else if (isDiscover) {
+    state.recPage = 1;
+    renderFavFolderBar();
+    syncFavFolderSelects();
+    loadDiscoverFeed();
   } else if (isAi) {
     state.page = 1;
     renderFavFolderBar();
@@ -1492,6 +1517,122 @@ function switchSidebarMode(mode) {
     renderFavFolderBar();
     renderGroupList();
     loadItems();
+  }
+}
+
+async function loadDiscoverFeed() {
+  const qs = new URLSearchParams({
+    fav_folder: state.recFavFolder,
+    min_kb: state.recMinKb,
+    hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
+    page: String(state.recPage),
+    page_size: "48",
+  });
+  const grid = $("recMasonryGrid");
+  $("recMetaInfo").textContent = "正在根据你的收藏与不喜欢向量实时匹配...";
+  try {
+    const data = await apiGet(`/api/ai/recommend?${qs.toString()}`);
+    state.recItems = data.items || [];
+    if (data.total === 0) {
+      $("recMetaInfo").textContent = "暂无可推荐内容（请先在「AI 聚拢」完成至少部分图片建库）";
+      grid.innerHTML = `<div class="empty-hint">请先点击左侧「AI 聚拢 → 开始 AI 建库」，建库后即可像逛 Ins / 花瓣一样发现你喜欢的图！</div>`;
+      renderPagination(0, 1, 48);
+      return;
+    }
+
+    $("recMetaInfo").textContent = data.cold_start
+      ? `冷启动美学推荐（共 ${data.total} 张）· 多点几张 ★ 收藏，推荐会立刻变懂你！`
+      : `基于 ${data.seed_count} 张收藏 + ${data.dislike_count} 张不喜欢 · 匹配到 ${data.total} 张相似风格`;
+
+    grid.innerHTML = state.recItems
+      .map((it) => {
+        const keyParam = it.media_key ? `&k=${encodeURIComponent(it.media_key)}` : "";
+        const mediaHtml = it.is_video_file
+          ? `<video src="/api/media?id=${encodeURIComponent(it.id)}${keyParam}&variant=ori" preload="auto" muted playsinline onloadedmetadata="if(this.duration>0.1)this.currentTime=0.1" onseeked="this.pause()"></video>`
+          : `<img src="/api/media?id=${encodeURIComponent(it.id)}${keyParam}&variant=ori" alt="${escapeHtml(it.filename)}" loading="lazy" />`;
+        return `
+          <div class="pin-card" data-pin-id="${escapeHtml(it.id)}">
+            <div class="pin-media" data-pin-preview="${escapeHtml(it.id)}">
+              <span class="pin-match-badge">匹配 ${it.rec_score}%</span>
+              ${mediaHtml}
+            </div>
+            <div class="pin-foot">
+              <span class="pin-meta">${formatBytes(it.total_size)} · ${escapeHtml(it.month || "")}</span>
+              <div class="pin-actions">
+                <button type="button" class="pin-btn pin-btn-like" data-pin-like="${escapeHtml(it.id)}" title="收藏到「${escapeHtml(state.targetFavFolder)}」">★</button>
+                <button type="button" class="pin-btn pin-btn-dislike" data-pin-dislike="${escapeHtml(it.id)}" title="不喜欢（隐藏并减少此类推荐）">👎</button>
+                <button type="button" class="pin-btn pin-btn-trash" data-pin-trash="${escapeHtml(it.id)}" title="移入内置回收站">♻</button>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    grid.querySelectorAll("[data-pin-preview]").forEach((box) => {
+      const item = state.recItems.find((x) => x.id === box.dataset.pinPreview);
+      if (!item) return;
+      box.addEventListener("click", () => {
+        clearTimeout(state.hoverTimer);
+        closeHoverLightbox();
+        openPreview(item);
+      });
+      box.addEventListener("mouseenter", () => {
+        if (state.hoverPreviewSec <= 0) return;
+        clearTimeout(state.hoverTimer);
+        state.hoverTimer = setTimeout(() => {
+          if (!$("previewModal").classList.contains("hidden")) return;
+          openHoverLightbox(item, box, box.closest(".pin-card"));
+        }, Math.round(state.hoverPreviewSec * 1000));
+      });
+      box.addEventListener("mouseleave", (e) => {
+        clearTimeout(state.hoverTimer);
+        const overlay = $("hoverOriginOverlay");
+        if (overlay && !overlay.classList.contains("hidden") && overlay.contains(e.relatedTarget)) return;
+        closeHoverLightbox();
+      });
+    });
+
+    grid.querySelectorAll("[data-pin-like]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.pinLike;
+        const card = btn.closest(".pin-card");
+        const folder = state.recFavFolder !== "all" ? state.recFavFolder : state.targetFavFolder;
+        await toggleFavorite([id], true, folder);
+        if (card) {
+          card.classList.add("dismissing");
+          setTimeout(() => card.remove(), 220);
+        }
+      });
+    });
+
+    grid.querySelectorAll("[data-pin-dislike]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.pinDislike;
+        const card = btn.closest(".pin-card");
+        try {
+          await apiPost("/api/dislike", { item_ids: [id], dislike: true });
+          if (card) {
+            card.classList.add("dismissing");
+            setTimeout(() => card.remove(), 220);
+          }
+          showToast("👎 已标记不喜欢，下次刷新将减少此类画风推荐");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    grid.querySelectorAll("[data-pin-trash]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.pinTrash;
+        await performDelete([id], false);
+      });
+    });
+
+    renderPagination(data.total, data.page, data.page_size);
+  } catch (err) {
+    $("recMetaInfo").textContent = `加载推荐失败：${err.message}`;
   }
 }
 
@@ -2013,6 +2154,11 @@ function bindEvents() {
         state.sessionPage--;
         loadSessions();
       }
+    } else if (state.sidebarMode === "discover") {
+      if (state.recPage > 1) {
+        state.recPage--;
+        loadDiscoverFeed();
+      }
     } else if (state.sidebarMode === "ai") {
       if (state.page > 1) {
         state.page--;
@@ -2027,6 +2173,9 @@ function bindEvents() {
     if (state.sidebarMode === "session") {
       state.sessionPage++;
       loadSessions();
+    } else if (state.sidebarMode === "discover") {
+      state.recPage++;
+      loadDiscoverFeed();
     } else if (state.sidebarMode === "ai") {
       state.page++;
       loadAiItems();
@@ -2111,7 +2260,34 @@ function bindEvents() {
     performDelete([...state.selectedIds], true)
   );
 
-  // Topbar My Favorites & Built-in Trash Bin
+  // Topbar Discover Feed, My Favorites & Built-in Trash Bin
+  $("btnDiscoverFeed").addEventListener("click", () => switchSidebarMode("discover"));
+  $("recFavFolder").addEventListener("change", (e) => {
+    state.recFavFolder = e.target.value;
+    state.recPage = 1;
+    loadDiscoverFeed();
+  });
+  $("recMinKb").addEventListener("change", (e) => {
+    state.recMinKb = e.target.value;
+    state.recPage = 1;
+    loadDiscoverFeed();
+  });
+  $("btnRecRefresh").addEventListener("click", () => {
+    state.recPage = 1;
+    loadDiscoverFeed();
+    showToast("已按最新收藏与不喜欢记录重新计算推荐！");
+  });
+  $("btnRecClearDislikes").addEventListener("click", async () => {
+    if (!window.confirm("确定要清空所有「不喜欢」记录并恢复推荐吗？")) return;
+    try {
+      await apiPost("/api/dislike", { clear_all: true });
+      state.recPage = 1;
+      loadDiscoverFeed();
+      showToast("已重置全部不喜欢记录");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
   $("btnMyFavorites").addEventListener("click", openMyFavoritesView);
   $("btnTrashBin").addEventListener("click", openTrashModal);
   $("btnCloseTrash").addEventListener("click", () => $("trashModal").classList.add("hidden"));

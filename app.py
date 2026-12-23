@@ -63,6 +63,7 @@ class AppState:
         self.feature_total: int = 0
         self.fav_folders: list[str] = list(DEFAULT_FAV_FOLDERS)
         self.favorites: dict[str, str] = {}
+        self.dislikes: set[str] = set()
         self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
         self.trash_vault = TrashVault(data_dir=DATA_DIR)
 
@@ -124,10 +125,12 @@ class AppState:
             self.feature_total = len(items)
             if not is_demo:
                 self.fav_folders, self.favorites = self._load_favorites_locked()
+                self.dislikes = self._load_dislikes_locked()
                 self.ai_engine.bind_account(self.account_dir)
             else:
                 self.fav_folders = list(DEFAULT_FAV_FOLDERS)
                 self.favorites = {}
+                self.dislikes = set()
 
         return self.summary()
 
@@ -143,6 +146,7 @@ class AppState:
                 "merge_thumbs": self.merge_thumbs,
                 "is_demo": self.is_demo,
                 "favorite_count": len(self.favorites),
+                "dislike_count": len(self.dislikes),
                 "fav_folders": self._compute_fav_folder_stats_locked(),
                 "trash_summary": self.trash_vault.summary(self.account_dir) if self.account_dir else {"count": 0, "total_bytes": 0},
                 "stats": self.stats,
@@ -772,6 +776,57 @@ class AppState:
                 "favorite_count": len(self.favorites),
             }
 
+    def _dislikes_file(self, account_dir: str) -> Path:
+        key = hashlib.md5(account_dir.lower().encode("utf-8")).hexdigest()[:12]
+        uin = Path(account_dir).name
+        safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
+        return DATA_DIR / f"dislikes_{safe_uin}_{key}.json"
+
+    def _load_dislikes_locked(self) -> set[str]:
+        if not self.account_dir:
+            return set()
+        fp = self._dislikes_file(self.account_dir)
+        if not fp.is_file():
+            return set()
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            return {str(k).lower() for k in data.get("dislikes", []) if k}
+        except Exception:
+            return set()
+
+    def _persist_dislikes_locked(self) -> None:
+        if self.is_demo or not self.account_dir:
+            return
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fp = self._dislikes_file(self.account_dir)
+        fp.write_text(
+            json.dumps({"dislikes": sorted(self.dislikes)}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def set_dislikes(self, item_ids: list[str], dislike: bool = True, clear_all: bool = False) -> dict[str, Any]:
+        with self.lock:
+            if clear_all:
+                self.dislikes.clear()
+                self._persist_dislikes_locked()
+                return {"dislike_count": 0, "cleared": True}
+            changed = 0
+            for iid in item_ids:
+                it = self.item_by_id.get(iid)
+                if not it:
+                    continue
+                mk = it["media_key"]
+                if dislike:
+                    if mk not in self.dislikes:
+                        self.dislikes.add(mk)
+                        changed += 1
+                else:
+                    if mk in self.dislikes:
+                        self.dislikes.discard(mk)
+                        changed += 1
+            self._persist_dislikes_locked()
+            return {"changed": changed, "dislike_count": len(self.dislikes)}
+
     def analyze_duplicates(self, strategy: str = "keep_best", limit: int = 120) -> dict[str, Any]:
         """Group duplicate items by canonical 32-hex MD5 media_key and pick 1 copy to keep per group."""
         with self.lock:
@@ -1179,6 +1234,44 @@ def make_handler(state: AppState):
                     self._send_json({"error": str(exc)}, status=500)
                 return
 
+            if path == "/api/ai/recommend":
+                fav_folder = (qs.get("fav_folder") or ["all"])[0]
+                min_kb = float((qs.get("min_kb") or ["100"])[0] or 0)
+                hide_vt = (qs.get("hide_video_thumbs") or ["1"])[0] == "1"
+                page = max(1, int((qs.get("page") or ["1"])[0] or 1))
+                page_size = min(120, max(10, int((qs.get("page_size") or ["48"])[0] or 48)))
+                with state.lock:
+                    items_ref = [
+                        it
+                        for it in state.items
+                        if not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True)
+                    ]
+                    all_favs = set(state.favorites.keys())
+                    if fav_folder != "all":
+                        seed_favs = {k for k, f in state.favorites.items() if f == fav_folder}
+                    else:
+                        seed_favs = all_favs
+                    dislikes = set(state.dislikes)
+                try:
+                    res = state.ai_engine.recommend(
+                        items=items_ref,
+                        fav_keys=seed_favs,
+                        dislike_keys=dislikes,
+                        exclude_keys=all_favs,
+                        min_kb=min_kb,
+                        page=page,
+                        page_size=page_size,
+                    )
+                    for it in res["items"]:
+                        it["has_thumb"] = bool(it.get("thumb_path"))
+                        it["is_video_file"] = bool(it.get("is_video_file", it["media_type"] == "video"))
+                        it["is_favorite"] = False
+                        it["fav_folder"] = ""
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
+                return
+
             if path == "/api/media":
                 item_id = (qs.get("id") or [""])[0]
                 variant = (qs.get("variant") or ["ori"])[0]
@@ -1359,6 +1452,16 @@ def make_handler(state: AppState):
                     self._send_json(res)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/dislike":
+                item_ids = body.get("item_ids") or []
+                dislike = bool(body.get("dislike", True))
+                clear_all = bool(body.get("clear_all", False))
+                res = state.set_dislikes(
+                    [str(x) for x in item_ids], dislike=dislike, clear_all=clear_all
+                )
+                self._send_json(res)
                 return
 
             if path == "/api/trash/restore":

@@ -38,7 +38,8 @@
       </div>
 
       <div class="topbar-actions">
-        <button class="btn btn-warning" id="btnMyFavorites">★ 我的收藏 (0)</button>
+        <button class="btn btn-discover" id="btnDiscoverFeed">✨ 猜你喜欢</button>
+        <button class="btn btn-warning" id="btnMyFavorites">★ 收藏 (0)</button>
         <button class="btn btn-secondary" id="btnTrashBin">♻ 回收站 (0)</button>
         <button class="btn btn-secondary" id="btnAutoDedup">去重</button>
         <button class="btn btn-secondary" id="btnJunkClean">清日志</button>
@@ -218,6 +219,25 @@
           </div>
         </div>
 
+        <!-- 猜你喜欢（Ins / 花瓣瀑布流）控制条 -->
+        <div class="toolbar hidden" id="recToolbar">
+          <div class="toolbar-left">
+            <select id="recFavFolder" class="select" title="按哪个收藏夹的品味推荐"></select>
+            <select id="recMinKb" class="select">
+              <option value="0">不限大小</option>
+              <option value="100" selected>大于 100 KB（滤小表情）</option>
+              <option value="300">大于 300 KB</option>
+              <option value="500">大于 500 KB</option>
+              <option value="1024">大于 1 MB</option>
+            </select>
+            <button class="btn btn-sm btn-primary" id="btnRecRefresh">🔄 刷新品味推荐</button>
+            <button class="btn btn-sm btn-ghost" id="btnRecClearDislikes">重置不喜欢</button>
+          </div>
+          <div class="toolbar-right">
+            <span class="muted" id="recMetaInfo">正在为您计算个性化推荐...</span>
+          </div>
+        </div>
+
         <!-- 收藏夹分类栏（勾选「仅收藏」或点「我的收藏」时显示） -->
         <div class="fav-folder-bar hidden" id="favFolderBar"></div>
 
@@ -232,6 +252,11 @@
 
         <!-- 连发会话卡片列表 -->
         <div class="session-list hidden" id="sessionList"></div>
+
+        <!-- Ins / 花瓣瀑布流推荐画廊 -->
+        <div class="masonry-wrap hidden" id="recMasonryWrap">
+          <div class="masonry-grid" id="recMasonryGrid"></div>
+        </div>
 
         <!-- 分页 -->
         <div class="pagination hidden" id="pagination">

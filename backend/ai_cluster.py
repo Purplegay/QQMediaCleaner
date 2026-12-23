@@ -1058,3 +1058,105 @@ class LocalAIClusterEngine:
             "items": page_items,
             "all_ids": [it["id"] for _sc, it in hits],
         }
+
+    def recommend(
+        self,
+        items: list[dict[str, Any]],
+        fav_keys: set[str],
+        dislike_keys: set[str],
+        exclude_keys: set[str] | None = None,
+        min_kb: float = 0.0,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """Ins/Huaban-style personalized feed using CLIP Top-K favorite similarity minus dislike penalty."""
+        excl = set(exclude_keys or set()) | set(dislike_keys)
+        min_bytes = int(min_kb * 1024)
+
+        with self.lock:
+            fav_vecs = [self._embeddings[k] for k in fav_keys if k in self._embeddings]
+            dis_vecs = [self._embeddings[k] for k in dislike_keys if k in self._embeddings]
+            cand_items: list[dict[str, Any]] = []
+            cand_vecs: list[np.ndarray] = []
+            seen_cand: set[str] = set()
+            for it in items:
+                mk = it.get("media_key", "")
+                if not mk or mk in seen_cand or mk in excl:
+                    continue
+                if min_bytes > 0 and it.get("total_size", it.get("size", 0)) < min_bytes:
+                    continue
+                vec = self._embeddings.get(mk)
+                if vec is None:
+                    continue
+                seen_cand.add(mk)
+                cand_items.append(it)
+                cand_vecs.append(vec)
+
+        if not cand_vecs:
+            return {
+                "seed_count": len(fav_vecs),
+                "dislike_count": len(dis_vecs),
+                "cold_start": len(fav_vecs) == 0,
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "items": [],
+            }
+
+        mat = np.stack(cand_vecs, axis=0).astype(np.float32)  # [M, 512]
+        cold_start = len(fav_vecs) == 0
+
+        if cold_start:
+            # Cold-start aesthetic seed when user hasn't favorited any indexed photos yet
+            seed_prompts = [
+                "aesthetic high quality photography, visually pleasing composition",
+                "beautiful portrait or scenic wallpaper art",
+            ]
+            pos_mat = self.encode_texts(seed_prompts)
+            pos_sims = mat @ pos_mat.T
+            like_score = np.max(pos_sims, axis=1)
+        else:
+            pos_mat = np.stack(fav_vecs, axis=0).astype(np.float32)  # [F, 512]
+            pos_sims = mat @ pos_mat.T  # [M, F]
+            k = min(3, pos_sims.shape[1])
+            if k == 1:
+                like_score = pos_sims[:, 0]
+            else:
+                # Top-K mean preserves multi-interest tastes (e.g. both cosplay and anime wallpapers)
+                top_k = np.partition(pos_sims, -k, axis=1)[:, -k:]
+                like_score = np.mean(top_k, axis=1)
+
+        if dis_vecs:
+            neg_mat = np.stack(dis_vecs, axis=0).astype(np.float32)
+            neg_max = np.max(mat @ neg_mat.T, axis=1)
+            raw_score = like_score - 0.55 * neg_max
+        else:
+            raw_score = like_score
+
+        # Normalize display match percentage intuitively (0 ~ 99.5%)
+        order = np.argsort(-raw_score)
+        total = len(order)
+        start = (page - 1) * page_size
+        page_idx = order[start : start + page_size]
+
+        top_val = float(raw_score[order[0]]) if total > 0 else 1.0
+        min_val = float(raw_score[order[-1]]) if total > 0 else 0.0
+        span = max(0.08, top_val - min_val)
+
+        page_items = []
+        for idx in page_idx:
+            it = dict(cand_items[int(idx)])
+            sc = float(raw_score[int(idx)])
+            match_pct = max(45.0, min(99.5, 55.0 + ((sc - min_val) / span) * 44.0))
+            it["rec_score"] = round(match_pct, 1)
+            page_items.append(it)
+
+        return {
+            "seed_count": len(fav_vecs),
+            "dislike_count": len(dis_vecs),
+            "cold_start": cold_start,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": page_items,
+        }
