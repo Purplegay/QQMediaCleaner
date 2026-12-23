@@ -400,6 +400,20 @@ body {
 }
 
 /* Media Grid */
+#gridMarquee {
+  position: fixed;
+  z-index: 39;
+  pointer-events: none;
+  border: 1px solid #60a5fa;
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.active-group-bar, .media-grid.selecting {
+  cursor: crosshair;
+  user-select: none;
+}
+.media-grid.selecting .media-card { pointer-events: none; }
+
 .media-grid {
   flex: 1;
   overflow-y: auto;

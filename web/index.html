@@ -199,6 +199,7 @@
             <button class="btn btn-sm btn-primary" id="btnAiFaceCluster" title="使用离线 ArcFace 人脸识别将当前命中按同一人物聚拢">👤 按人脸整合</button>
             <button class="btn btn-sm btn-secondary" id="btnAiSelectPage">全选本页</button>
             <button class="btn btn-sm btn-secondary" id="btnAiSelectAll">全选全部命中</button>
+            <button class="btn btn-sm btn-ghost" id="btnAiClearSelect">清空选择</button>
             <button class="btn btn-sm btn-warning" id="btnAiFavAll">★ 收藏当前命中</button>
           </div>
         </div>
@@ -288,7 +289,7 @@
         <div class="fav-folder-bar hidden" id="favFolderBar"></div>
 
         <!-- 当前分组信息头 -->
-        <div class="active-group-bar" id="activeGroupBar">
+        <div class="active-group-bar" id="activeGroupBar" title="从这里或卡片间的空白处拖动框选，Shift 追加，Ctrl 切换，Esc 取消">
           <span id="activeGroupTitle">全部来源</span>
           <span class="muted" id="activeGroupMeta">0 项 · 0 B</span>
         </div>
@@ -321,6 +322,8 @@
       </main>
     </div>
   </div>
+
+  <div id="gridMarquee" aria-hidden="true" hidden></div>
 
   <!-- 底部浮动清理操作栏 -->
   <div class="action-bar hidden" id="actionBar">

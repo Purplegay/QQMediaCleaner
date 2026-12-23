@@ -1728,11 +1728,160 @@ async function loadItems(append = false) {
   }
   $("activeGroupMeta").textContent = `当前筛选共 ${data.total} 项 · ${formatBytes(data.total_bytes)}`;
 
-  renderMediaGrid();
+  renderMediaGrid(append);
   renderPagination(data.total, data.page, data.page_size, append);
 }
 
-function renderMediaGrid() {
+function setCardChecked(card, checked) {
+  card.classList.toggle("selected", checked);
+  card.querySelector(".item-chk").checked = checked;
+  card.querySelector(".media-edge-hint").textContent = checked ? "点击取消标记" : "点击边缘标记";
+}
+
+let gridSelection;
+
+function bindGridSelection() {
+  const grid = $("mediaGrid");
+  const header = $("activeGroupBar");
+  const box = $("gridMarquee");
+  let drag = null;
+  let frame = 0;
+  let suppressHover = false;
+
+  // Keep the anchor and card bounds in scrollable content coordinates.
+  function draw() {
+    const rect = grid.getBoundingClientRect();
+    const scroll = grid.scrollTop;
+    const x = Math.max(rect.left, Math.min(rect.left + grid.clientWidth, drag.x));
+    const y = scroll + Math.max(0, Math.min(grid.clientHeight, drag.y - rect.top));
+    const left = Math.min(drag.startX, x);
+    const right = Math.max(drag.startX, x);
+    const top = Math.min(drag.anchor, y);
+    const bottom = Math.max(drag.anchor, y);
+    const visibleTop = Math.max(0, top - scroll);
+    Object.assign(box.style, {
+      left: left + "px", top: rect.top + visibleTop + "px",
+      width: right - left + "px",
+      height: Math.min(grid.clientHeight, bottom - scroll) - visibleTop + "px",
+    });
+    if (!drag.cards) {
+      drag.cards = Array.from(grid.querySelectorAll(".media-card"), card => {
+        const r = card.getBoundingClientRect();
+        return { card, id: card.dataset.id, left: r.left, right: r.right,
+          top: r.top - rect.top + scroll, bottom: r.bottom - rect.top + scroll };
+      });
+    }
+
+    const next = drag.extend ? new Set(drag.before) : new Set();
+    for (const entry of drag.cards) {
+      const hit = entry.left < right && entry.right > left && entry.top < bottom && entry.bottom > top;
+      if (hit) {
+        if (drag.toggle && drag.before.has(entry.id)) next.delete(entry.id);
+        else next.add(entry.id);
+      }
+      const checked = next.has(entry.id);
+      if (checked !== state.selectedIds.has(entry.id)) setCardChecked(entry.card, checked);
+    }
+    state.selectedIds = next;
+    updateActionBar();
+  }
+
+  function tick() {
+    frame = 0;
+    const rect = grid.getBoundingClientRect();
+    const edge = Math.min(40, rect.height / 4);
+    const delta = drag.y - Math.max(rect.top + edge, Math.min(rect.bottom - edge, drag.y));
+    const old = grid.scrollTop;
+    if (delta) grid.scrollTop += Math.sign(delta) * Math.min(16, Math.ceil(Math.abs(delta) / 3));
+    draw();
+    if (grid.scrollTop !== old) schedule();
+  }
+
+  function schedule() {
+    if (drag?.active && !frame) frame = requestAnimationFrame(tick);
+  }
+
+  function finish(cancel = false) {
+    if (!drag) return;
+    const { id, active, before } = drag;
+    if (active && cancel) {
+      state.selectedIds = before;
+      grid.querySelectorAll(".media-card").forEach(card => setCardChecked(card, before.has(card.dataset.id)));
+      updateActionBar();
+    }
+    drag = null;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    grid.classList.remove("selecting");
+    box.hidden = true;
+    if (grid.hasPointerCapture(id)) grid.releasePointerCapture(id);
+  }
+
+  function start(e) {
+    if (drag || !e.isPrimary || e.button !== 0 || e.pointerType === "touch") return;
+    if (e.target !== grid && !header.contains(e.target)) return;
+    if (!state.currentItems.length || !grid.clientHeight) return;
+    const rect = grid.getBoundingClientRect();
+    if (e.clientX >= rect.left + grid.clientWidth || e.clientY >= rect.top + grid.clientHeight) return;
+    clearTimeout(state.hoverTimer);
+    closeHoverLightbox();
+    e.preventDefault();
+    grid.setPointerCapture(e.pointerId);
+    drag = {
+      id: e.pointerId, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY,
+      anchor: grid.scrollTop + Math.max(0, e.clientY - rect.top),
+      extend: e.ctrlKey || e.metaKey || e.shiftKey, toggle: e.ctrlKey || e.metaKey,
+      before: new Set(state.selectedIds), active: false,
+    };
+  }
+  grid.addEventListener("pointerdown", start);
+  header.addEventListener("pointerdown", start);
+  grid.addEventListener("pointermove", e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    if (!drag.active) {
+      if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 4) return;
+      drag.active = true;
+      suppressHover = true;
+      box.hidden = false;
+      grid.classList.add("selecting");
+    }
+    schedule();
+  });
+  grid.addEventListener("pointerup", e => {
+    if (e.pointerId !== drag?.id) return;
+    if (drag.active) {
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      draw();
+    }
+    finish();
+  });
+  for (const type of ["pointercancel", "lostpointercapture"]) {
+    grid.addEventListener(type, e => { if (e.pointerId === drag?.id) finish(true); });
+  }
+  grid.addEventListener("scroll", schedule);
+  grid.addEventListener("mouseover", e => {
+    if (!drag && !e.buttons && !grid.contains(e.relatedTarget)) suppressHover = false;
+  });
+  grid.addEventListener("pointermove", () => { if (!drag) suppressHover = false; });
+  window.addEventListener("blur", () => finish(true));
+  window.addEventListener("resize", () => finish(true));
+  return {
+    cancel: () => finish(true),
+    active: () => Boolean(drag),
+    suppressHover: () => suppressHover,
+    refresh: () => {
+      if (drag) drag.cards = null;
+      schedule();
+    },
+  };
+}
+
+function renderMediaGrid(append = false) {
+  if (append) gridSelection.refresh();
+  else gridSelection.cancel();
   const grid = $("mediaGrid");
   if (!state.currentItems.length) {
     grid.innerHTML = `<div class="empty-hint" style="grid-column:1/-1;">当前筛选条件下没有图片或视频</div>`;
@@ -1795,7 +1944,7 @@ function renderMediaGrid() {
       const id = chk.dataset.id;
       if (chk.checked) state.selectedIds.add(id);
       else state.selectedIds.delete(id);
-      chk.closest(".media-card").classList.toggle("selected", chk.checked);
+      setCardChecked(chk.closest(".media-card"), chk.checked);
       updateActionBar();
     });
   });
@@ -1844,7 +1993,7 @@ function renderMediaGrid() {
     });
 
     box.addEventListener("mouseenter", () => {
-      if (!item || state.hoverPreviewSec <= 0) return;
+      if (!item || state.hoverPreviewSec <= 0 || gridSelection.suppressHover()) return;
       clearTimeout(state.hoverTimer);
       state.hoverTimer = setTimeout(() => {
         if (!$("previewModal").classList.contains("hidden")) return;
@@ -1868,18 +2017,10 @@ function renderMediaGrid() {
       closeHoverLightbox();
       if (isPointerOnEdge(box, e)) {
         const id = box.dataset.preview;
-        const chk = card.querySelector(".item-chk");
-        if (state.selectedIds.has(id)) {
-          state.selectedIds.delete(id);
-          if (chk) chk.checked = false;
-          card.classList.remove("selected");
-        } else {
-          state.selectedIds.add(id);
-          if (chk) chk.checked = true;
-          card.classList.add("selected");
-        }
-        const hint = card.querySelector(".media-edge-hint");
-        if (hint) hint.textContent = state.selectedIds.has(id) ? "点击取消标记" : "点击边缘标记";
+        const checked = !state.selectedIds.has(id);
+        if (checked) state.selectedIds.add(id);
+        else state.selectedIds.delete(id);
+        setCardChecked(card, checked);
         updateActionBar();
         return;
       }
@@ -2015,10 +2156,7 @@ function updateActionBar() {
 
 function clearSelection() {
   state.selectedIds.clear();
-  document.querySelectorAll(".item-chk").forEach((c) => {
-    c.checked = false;
-    c.closest(".media-card")?.classList.remove("selected");
-  });
+  $("mediaGrid").querySelectorAll(".media-card").forEach(card => setCardChecked(card, false));
   updateActionBar();
 }
 
@@ -2513,6 +2651,7 @@ async function performDelete(ids, permanent, item = null) {
 }
 
 function switchSidebarMode(mode) {
+  gridSelection.cancel();
   recRequest++;
   state.sidebarMode = mode;
   gridRequest++;
@@ -3272,7 +3411,7 @@ async function loadAiItems(append = false) {
       ? "尚未建库：请点击左侧「开始 AI 建库扫描」"
       : `已建库 ${data.indexed_count} 张中命中 ${data.total} 项 · ${formatBytes(data.total_bytes)}`;
 
-  renderMediaGrid();
+  renderMediaGrid(append);
   renderPagination(data.total, data.page, data.page_size, append);
 }
 
@@ -3399,6 +3538,7 @@ function openAssignModal(itemIds) {
 }
 
 function bindEvents() {
+  gridSelection = bindGridSelection();
   // Sidebar view mode (source vs session vs month)
   $("sidebarModeTabs").querySelectorAll(".mode-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchSidebarMode(btn.dataset.mode));
@@ -3605,6 +3745,7 @@ function bindEvents() {
     showToast(`已选中当前筛选的全部 ${state.allFilteredIds.length} 项`);
   });
   $("btnClearSelect").addEventListener("click", clearSelection);
+  $("btnAiClearSelect").addEventListener("click", clearSelection);
 
   // Pagination
   $("btnPrevPage").addEventListener("click", () => {
@@ -3820,7 +3961,7 @@ function bindEvents() {
     el.addEventListener(
       "wheel",
       (e) => {
-        if (isPullRefreshing) return;
+        if (isPullRefreshing || gridSelection.active()) return;
         if (el.scrollTop <= 0 && e.deltaY < 0) {
           wheelPullAccum += Math.abs(e.deltaY);
           const ratio = Math.min(1, wheelPullAccum / WHEEL_THRESHOLD);
@@ -4212,6 +4353,10 @@ function bindEvents() {
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (gridSelection.active()) {
+        gridSelection.cancel();
+        return;
+      }
       if (!$("previewModal").classList.contains("hidden")) {
         $("previewStage").innerHTML = "";
         $("previewModal").classList.add("hidden");
