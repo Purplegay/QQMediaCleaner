@@ -588,17 +588,13 @@ body {
   position: fixed;
   inset: 0;
   z-index: 38; /* 悬停预览不能遮住底部选择栏 */
-  display: flex;
-  align-items: center;
-  justify-content: center;
   pointer-events: none;
   background: rgba(2, 6, 23, 0.52);
   backdrop-filter: blur(4px);
 }
 
 .hover-lightbox-card {
-  max-width: 78vw;
-  max-height: 82vh;
+  position: absolute;
   background: var(--bg-elevated);
   border: 2px solid rgba(251, 191, 36, 0.65);
   border-radius: 14px;
@@ -609,6 +605,8 @@ body {
 }
 
 .hover-lightbox-stage {
+  flex: 1;
+  min-height: 0;
   background: #020617;
   display: flex;
   align-items: center;
@@ -618,13 +616,15 @@ body {
 
 .hover-lightbox-stage img,
 .hover-lightbox-stage video {
-  max-width: 74vw;
-  max-height: 72vh;
+  max-width: 100%;
+  max-height: 100%;
   border-radius: 8px;
   display: block;
 }
 
 .hover-lightbox-bar {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 8px 14px;
   font-size: 12px;
   color: #e2e8f0;
@@ -633,6 +633,13 @@ body {
   gap: 16px;
   border-top: 1px solid var(--border);
 }
+
+.hover-lightbox-bar span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hover-lightbox-bar span:last-child { flex-shrink: 0; }
 
 .hover-origin-overlay {
   position: fixed;

@@ -2030,7 +2030,41 @@ function renderMediaGrid(append = false) {
   });
 }
 
-function openHoverLightbox(item, thumbBox = null, cardEl = null) {
+// 在缩略图四周比较等比缩放后的画面大小，优先保留原图尺寸。
+function hoverPreviewRect(origin, width, height, bottom, mediaWidth, mediaHeight, barHeight) {
+  const gap = 12;
+  const frame = 24; // 两侧各 2px 边框和 10px 内边距
+  const right = width - gap;
+  const edge = Math.min(height, bottom) - gap;
+  const areas = [
+    [gap, gap, origin.left - gap, edge],
+    [origin.right + gap, gap, right, edge],
+    [gap, gap, right, Math.min(edge, origin.top - gap)],
+    [gap, origin.bottom + gap, right, edge],
+  ];
+  let best = null;
+  for (const [left, top, x2, y2] of areas) {
+    const w = x2 - left;
+    const h = y2 - top;
+    const scale = Math.min(1, (w - frame) / mediaWidth, (h - frame - barHeight) / mediaHeight);
+    if (scale <= 0) continue;
+    const cardWidth = Math.min(w, Math.max(260, mediaWidth * scale + frame));
+    const cardHeight = mediaHeight * scale + frame + barHeight;
+    const x = left + (w - cardWidth) / 2;
+    const y = top + (h - cardHeight) / 2;
+    const distance = Math.hypot(left + x2 - width, top + y2 - edge);
+    if (!best || scale > best.scale || (scale === best.scale && distance < best.distance)) {
+      best = { x, y, width: cardWidth, height: cardHeight, scale, distance };
+    }
+  }
+  return best;
+}
+
+let hoverObserver;
+
+function openHoverLightbox(item, thumbBox, cardEl = null) {
+  if (!thumbBox?.isConnected) return;
+  closeHoverLightbox();
   const box = $("hoverLightbox");
   const stage = $("hoverLightboxStage");
   const keyParam = item.media_key ? `&k=${encodeURIComponent(item.media_key)}` : "";
@@ -2047,13 +2081,8 @@ function openHoverLightbox(item, thumbBox = null, cardEl = null) {
 
   // Float action icons at the exact original thumbnail screen position
   const overlay = $("hoverOriginOverlay");
-  if (overlay && thumbBox) {
-    const rect = thumbBox.getBoundingClientRect();
+  if (overlay) {
     const isSel = state.selectedIds.has(item.id);
-    overlay.style.left = `${rect.left}px`;
-    overlay.style.top = `${rect.top}px`;
-    overlay.style.width = `${rect.width}px`;
-    overlay.style.height = `${rect.height}px`;
     overlay.innerHTML = `
       <label class="media-check ${isCompanion(item) && state.sidebarMode === "discover" ? "hidden" : ""}" title="标记选中">
         <input type="checkbox" id="hoverOrigChk" ${isSel ? "checked" : ""} />
@@ -2107,10 +2136,48 @@ function openHoverLightbox(item, thumbBox = null, cardEl = null) {
     };
   }
 
+  const card = stage.parentElement;
+  const media = stage.firstElementChild;
+  const bar = $("actionBar");
+  const layout = () => {
+    if (!media.isConnected) return;
+    if (!thumbBox.isConnected) return closeHoverLightbox();
+    const rect = thumbBox.getBoundingClientRect();
+    overlay.style.left = rect.left + "px";
+    overlay.style.top = rect.top + "px";
+    overlay.style.width = rect.width + "px";
+    overlay.style.height = rect.height + "px";
+
+    // 等原图或视频尺寸就绪再显示，避免先按裁剪过的缩略图定位造成跳动。
+    const width = media.naturalWidth || media.videoWidth;
+    const height = media.naturalHeight || media.videoHeight;
+    if (!width || !height) {
+      card.style.visibility = "hidden";
+      return;
+    }
+    const bottom = bar.classList.contains("hidden") ? innerHeight : bar.getBoundingClientRect().top;
+    const pos = hoverPreviewRect(rect, innerWidth, innerHeight, bottom, width, height,
+      $("hoverLightboxBar").offsetHeight);
+    if (!pos) return closeHoverLightbox();
+    card.style.visibility = "visible";
+    card.style.left = pos.x + "px";
+    card.style.top = pos.y + "px";
+    card.style.width = pos.width + "px";
+    card.style.height = pos.height + "px";
+  };
   box.classList.remove("hidden");
+  media.addEventListener(item.is_video_file ? "loadedmetadata" : "load", layout, { once: true });
+  media.addEventListener("error", () => {
+    if (media.isConnected) closeHoverLightbox();
+  }, { once: true });
+  hoverObserver = new ResizeObserver(layout);
+  for (const el of [box, thumbBox, bar]) hoverObserver.observe(el);
+  layout();
 }
 
 function closeHoverLightbox() {
+  hoverObserver?.disconnect();
+  hoverObserver = null;
   const box = $("hoverLightbox");
   const overlay = $("hoverOriginOverlay");
   if (overlay) {
