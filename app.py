@@ -22,6 +22,7 @@ from backend.batch_matcher import (
     match_keys_against_items,
 )
 from backend.demo_generator import generate_demo_qqnt_dataset
+from backend.face_cluster import LocalArcFaceEngine
 from backend.feature_analyzer import build_feature_groups
 from backend.qqnt_scanner import detect_qqnt_accounts, extract_media_key, scan_qqnt_media
 from backend.safe_cleaner import delete_media_files, is_path_within
@@ -33,6 +34,7 @@ WEB_DIR = APP_ROOT / "web"
 DEMO_DIR = APP_ROOT / "demo_data"
 DATA_DIR = APP_ROOT / "data"
 MODEL_DIR = APP_ROOT / "models" / "clip-vit-base-patch32"
+FACE_MODEL_DIR = APP_ROOT / "models" / "buffalo_sc"
 
 
 DEFAULT_FAV_FOLDERS = ["默认收藏", "人像写真", "二次元壁纸", "表情包", "重要资料"]
@@ -66,6 +68,7 @@ class AppState:
         self.dislikes: set[str] = set()
         self.dismissed: set[str] = set()
         self.ai_engine = LocalAIClusterEngine(model_dir=MODEL_DIR, data_dir=DATA_DIR)
+        self.face_engine = LocalArcFaceEngine(model_dir=FACE_MODEL_DIR, data_dir=DATA_DIR)
         self.trash_vault = TrashVault(data_dir=DATA_DIR)
 
     def scan(
@@ -1397,6 +1400,32 @@ def make_handler(state: AppState):
                         page=page,
                         page_size=page_size,
                     )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
+                return
+
+            if path == "/api/favorites/ai-subclusters":
+                fav_folder = (qs.get("fav_folder") or ["all"])[0]
+                mode = (qs.get("mode") or ["arcface"])[0]
+                default_th = "0.45" if mode == "arcface" else "0.86"
+                threshold = max(0.25, min(0.96, float((qs.get("threshold") or [default_th])[0] or default_th)))
+                with state.lock:
+                    acc_dir = state.account_dir
+                    fav_items = []
+                    for it in state.items:
+                        f = state.favorites.get(it.get("media_key", ""))
+                        if not f:
+                            continue
+                        if fav_folder != "all" and f != fav_folder:
+                            continue
+                        fav_items.append(it)
+                try:
+                    if mode == "arcface" and state.face_engine.is_model_ready():
+                        res = state.face_engine.cluster_faces(acc_dir, fav_items, threshold=threshold)
+                    else:
+                        res = state.ai_engine.cluster_favorites_subgroups(fav_items, threshold=threshold)
+                        res["mode"] = "clip"
                     self._send_json(res)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=500)

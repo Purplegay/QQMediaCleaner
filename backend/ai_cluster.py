@@ -1377,3 +1377,107 @@ class LocalAIClusterEngine:
             "page_size": page_size,
             "groups": groups[start : start + page_size],
         }
+
+    def cluster_favorites_subgroups(
+        self,
+        items: list[dict[str, Any]],
+        threshold: float = 0.86,
+    ) -> dict[str, Any]:
+        """Sub-cluster favorited items by visual/person similarity + auto fine-grained AI sub-label."""
+        with self.lock:
+            cand_items: list[dict[str, Any]] = []
+            vecs_list: list[np.ndarray] = []
+            seen_keys: set[str] = set()
+            for it in items:
+                mk = it.get("media_key", "")
+                if not mk or mk in seen_keys:
+                    continue
+                vec = self._embeddings.get(mk)
+                if vec is None:
+                    continue
+                seen_keys.add(mk)
+                cand_items.append(it)
+                vecs_list.append(vec)
+
+        n = len(vecs_list)
+        if n == 0:
+            return {"indexed_count": 0, "cluster_count": 0, "clusters": []}
+
+        mat = np.stack(vecs_list, axis=0).astype(np.float32)
+        parent = list(range(n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a: int, b: int) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        if n >= 2:
+            sims = mat @ mat.T
+            rows, cols = np.where(sims >= threshold)
+            for r, c in zip(rows.tolist(), cols.tolist()):
+                if c > r:
+                    union(r, c)
+
+        raw_groups: dict[int, list[int]] = {}
+        for idx in range(n):
+            raw_groups.setdefault(find(idx), []).append(idx)
+
+        # Pick best fine-grained sub-branch label for each cluster centroid
+        sub_presets = [(k, v) for k, v in PRESETS.items() if v.get("parent")]
+        all_prompts: list[str] = []
+        for _k, spec in sub_presets:
+            all_prompts.extend(spec["positive"])
+        unique_prompts = list(dict.fromkeys(all_prompts))
+        p_mat = self.encode_texts(unique_prompts)
+        p_idx = {p: i for i, p in enumerate(unique_prompts)}
+
+        clusters: list[dict[str, Any]] = []
+        ordered_groups = sorted(raw_groups.values(), key=len, reverse=True)
+        for ci, idxs in enumerate(ordered_groups, start=1):
+            if len(idxs) < 2 and len(ordered_groups) > 12:
+                continue
+            centroid = np.mean(mat[idxs], axis=0)
+            centroid = centroid / (np.linalg.norm(centroid) + 1e-8)
+            psim = centroid @ p_mat.T
+            best_label = "相似人物 / 风格"
+            best_score = -1.0
+            for _pid, spec in sub_presets:
+                sc = float(np.max([psim[p_idx[p]] for p in spec["positive"]]))
+                if sc > best_score:
+                    best_score = sc
+                    best_label = spec["label"]
+
+            grp_items = [cand_items[i] for i in idxs]
+            total_bytes = sum(int(x.get("total_size", x.get("size", 0))) for x in grp_items)
+            clusters.append({
+                "cluster_id": f"fcl_{ci}",
+                "suggested_name": f"{best_label} #{ci}",
+                "ai_sub_label": best_label,
+                "count": len(grp_items),
+                "total_bytes": total_bytes,
+                "item_ids": [x["id"] for x in grp_items],
+                "preview_items": [
+                    {
+                        "id": x["id"],
+                        "media_key": x["media_key"],
+                        "filename": x["filename"],
+                        "media_type": x.get("media_type", "image"),
+                        "is_video_file": bool(x.get("is_video_file", False)),
+                        "has_thumb": bool(x.get("thumb_path")),
+                        "total_size": x.get("total_size", 0),
+                    }
+                    for x in grp_items[:6]
+                ],
+            })
+
+        return {
+            "indexed_count": n,
+            "cluster_count": len(clusters),
+            "clusters": clusters,
+        }

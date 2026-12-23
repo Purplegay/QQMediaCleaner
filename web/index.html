@@ -626,6 +626,33 @@
     </div>
   </div>
 
+  <!-- 收藏夹 AI 人物/子聚类弹窗 -->
+  <div class="modal-backdrop hidden" id="favClusterModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2>🧩 收藏夹 AI 相似人物 / 风格子聚类</h2>
+        <button class="icon-btn" id="btnCloseFavCluster">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="dedup-top-bar">
+          <div id="favClusterSummary" class="match-summary">正在对收藏夹进行 AI 子聚类...</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="favClusterMode" class="select">
+              <option value="arcface" selected>👤 ArcFace 精准人脸（跨服装认同一人）</option>
+              <option value="clip">🎨 CLIP 相似风格 / 同套写真</option>
+            </select>
+            <select id="favClusterThreshold" class="select">
+              <option value="0.38">宽松 (38%)</option>
+              <option value="0.45" selected>推荐 (45%)</option>
+              <option value="0.55">严格 (55%)</option>
+            </select>
+          </div>
+        </div>
+        <div class="dedup-list" id="favClusterList"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- 内置可视化回收站弹窗 -->
   <div class="modal-backdrop hidden" id="trashModal">
     <div class="modal modal-wide">

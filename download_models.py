@@ -7,6 +7,7 @@ import urllib.request
 
 APP_ROOT = pathlib.Path(__file__).resolve().parent
 MODEL_DIR = APP_ROOT / "models" / "clip-vit-base-patch32"
+FACE_MODEL_DIR = APP_ROOT / "models" / "buffalo_sc"
 
 FILES = [
     ("vision_model_quantized.onnx", "onnx/vision_model_quantized.onnx"),
@@ -14,21 +15,31 @@ FILES = [
     ("tokenizer.json", "tokenizer.json"),
 ]
 
+FACE_FILES = [
+    ("det_500m.onnx", "det_500m.onnx"),
+    ("w600k_mbf.onnx", "w600k_mbf.onnx"),
+]
+
 MIRRORS = [
     "https://hf-mirror.com/Xenova/clip-vit-base-patch32/resolve/main",
     "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main",
 ]
 
+FACE_MIRRORS = [
+    "https://hf-mirror.com/WePrompt/buffalo_sc/resolve/main",
+    "https://huggingface.co/WePrompt/buffalo_sc/resolve/main",
+]
 
-def main() -> int:
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    for local_name, remote_rel in FILES:
-        dst = MODEL_DIR / local_name
+
+def _download_group(target_dir: pathlib.Path, files: list[tuple[str, str]], mirrors: list[str]) -> int:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for local_name, remote_rel in files:
+        dst = target_dir / local_name
         if dst.is_file() and dst.stat().st_size > 10_000:
             print(f"[SKIP] {local_name} already exists ({dst.stat().st_size:,} bytes)")
             continue
         ok = False
-        for base in MIRRORS:
+        for base in mirrors:
             url = f"{base}/{remote_rel}"
             print(f"[GET ] {url}")
             try:
@@ -48,7 +59,15 @@ def main() -> int:
         if not ok:
             print(f"[FAIL] Could not download {local_name}", file=sys.stderr)
             return 1
-    print("\nAll built-in CLIP ONNX models are ready!")
+    return 0
+
+
+def main() -> int:
+    if _download_group(MODEL_DIR, FILES, MIRRORS) != 0:
+        return 1
+    if _download_group(FACE_MODEL_DIR, FACE_FILES, FACE_MIRRORS) != 0:
+        return 1
+    print("\nAll built-in CLIP + ArcFace ONNX models are ready!")
     return 0
 
 

@@ -474,6 +474,7 @@ function renderFavFolderBar() {
     ),
     `<button type="button" class="fav-chip" id="btnNewFavFolder" style="border-style:dashed;">＋ 新建收藏夹</button>`,
     `<button type="button" class="fav-chip" id="btnAutoClassifyFav" style="background:linear-gradient(135deg,#ec4899,#8b5cf6);border-color:transparent;color:#fff;font-weight:600;">✨ AI 一键智能分类</button>`,
+    `<button type="button" class="fav-chip" id="btnFavSubClusters" style="background:rgba(59,130,246,0.22);border-color:#60a5fa;color:#e0f2fe;font-weight:600;">👤 ArcFace 人脸/子聚类</button>`,
   ];
   bar.innerHTML = chips.join("");
 
@@ -548,6 +549,107 @@ function renderFavFolderBar() {
         showToast(`AI 分类失败：${err.message}`);
       }
     };
+  }
+
+  const subClsBtn = $("btnFavSubClusters");
+  if (subClsBtn) {
+    subClsBtn.onclick = () => {
+      $("favClusterModal").classList.remove("hidden");
+      syncFavClusterThresholdOptions();
+      loadFavSubClusters();
+    };
+  }
+}
+
+function syncFavClusterThresholdOptions() {
+  const mode = $("favClusterMode").value;
+  const sel = $("favClusterThreshold");
+  if (mode === "arcface") {
+    sel.innerHTML = `
+      <option value="0.38">宽松认脸 (0.38)</option>
+      <option value="0.45" selected>标准认脸 (0.45 推荐)</option>
+      <option value="0.55">严格认脸 (0.55)</option>
+    `;
+  } else {
+    sel.innerHTML = `
+      <option value="0.82">宽松同风格 (82%)</option>
+      <option value="0.86" selected>适中同套 (86% 推荐)</option>
+      <option value="0.90">严格相似 (90%)</option>
+    `;
+  }
+}
+
+async function loadFavSubClusters() {
+  const list = $("favClusterList");
+  const mode = $("favClusterMode").value || "arcface";
+  const th = $("favClusterThreshold").value || (mode === "arcface" ? "0.45" : "0.86");
+  $("favClusterSummary").textContent =
+    mode === "arcface"
+      ? "正在用离线 ArcFace 模型检测人脸并按同一人聚拢（首次会缓存人脸特征）..."
+      : "正在使用 CLIP 向量聚拢相似画风与同套写真...";
+  list.innerHTML = "";
+  try {
+    const qs = new URLSearchParams({
+      fav_folder: state.activeFavFolder || "all",
+      mode,
+      threshold: th,
+    });
+    const res = await apiGet(`/api/favorites/ai-subclusters?${qs.toString()}`);
+    if (!res.clusters || !res.clusters.length) {
+      $("favClusterSummary").textContent =
+        mode === "arcface"
+          ? `已扫描 ${res.indexed_count || 0} 张收藏，未检测到可聚类的清晰人脸（可切换「CLIP 相似风格」模式）。`
+          : "当前收藏夹暂无可聚类的已建库图片（请先收藏几张并在「AI 聚拢」建库）。";
+      list.innerHTML = `<div class="empty-hint">暂无子聚类结果</div>`;
+      return;
+    }
+    const modeTag = res.mode === "arcface" ? `ArcFace 检出 ${res.face_count} 张人脸` : `CLIP 向量分析 ${res.indexed_count} 张`;
+    $("favClusterSummary").innerHTML =
+      `${modeTag} → 聚出 <strong>${res.cluster_count}</strong> 个子组（可一键保存为独立子收藏夹）`;
+
+    list.innerHTML = res.clusters
+      .map((cl) => {
+        const thumbs = cl.preview_items
+          .map(
+            (p) => `
+            <div class="session-thumb-item" style="height:88px;">
+              ${renderThumbMedia(p)}
+            </div>`
+          )
+          .join("");
+        return `
+          <div class="session-card" style="padding:10px 12px;">
+            <div class="session-card-head">
+              <div>
+                <div class="session-title">${escapeHtml(cl.suggested_name)}</div>
+                <div class="muted" style="font-size:12px;">共 ${cl.count} 张 · ${formatBytes(cl.total_bytes)} · ${escapeHtml(cl.ai_sub_label)}</div>
+              </div>
+              <div class="session-actions">
+                <button class="btn btn-sm btn-primary" data-fcl-save="${escapeHtml(cl.cluster_id)}">存为独立收藏夹</button>
+              </div>
+            </div>
+            <div class="session-thumbs">${thumbs}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const cMap = new Map(res.clusters.map((c) => [c.cluster_id, c]));
+    list.querySelectorAll("[data-fcl-save]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const cl = cMap.get(btn.dataset.fclSave);
+        if (!cl) return;
+        const name = window.prompt("请输入新子收藏夹名称：", cl.suggested_name);
+        if (!name || !name.trim()) return;
+        await toggleFavorite(cl.item_ids, true, name.trim());
+        state.activeFavFolder = name.trim();
+        renderFavFolderBar();
+        loadItems();
+        $("favClusterModal").classList.add("hidden");
+      });
+    });
+  } catch (err) {
+    $("favClusterSummary").textContent = `子聚类失败：${err.message}`;
   }
 }
 
@@ -2942,6 +3044,13 @@ function bindEvents() {
   bindPullToRefresh($("similarList"));
   bindPullToRefresh($("sessionList"));
 
+  $("btnCloseFavCluster").addEventListener("click", () => $("favClusterModal").classList.add("hidden"));
+  $("favClusterMode").addEventListener("change", () => {
+    syncFavClusterThresholdOptions();
+    loadFavSubClusters();
+  });
+  $("favClusterThreshold").addEventListener("change", loadFavSubClusters);
+
   // Topbar Discover Feed, My Favorites & Built-in Trash Bin
   $("btnDiscoverFeed").addEventListener("click", () => switchSidebarMode("discover"));
   $("recFavFolder").addEventListener("change", (e) => {
@@ -3130,6 +3239,7 @@ function bindEvents() {
     "assignModal",
     "junkModal",
     "trashModal",
+    "favClusterModal",
   ].forEach((mid) => {
     const el = $(mid);
     if (el) {
@@ -3146,7 +3256,7 @@ function bindEvents() {
         $("previewModal").classList.add("hidden");
         return;
       }
-      ["settingsModal", "configModal", "dedupModal", "batchMatchModal", "assignModal", "junkModal", "trashModal"].forEach(
+      ["settingsModal", "configModal", "dedupModal", "batchMatchModal", "assignModal", "junkModal", "trashModal", "favClusterModal"].forEach(
         (mid) => $(mid)?.classList.add("hidden")
       );
       return;
