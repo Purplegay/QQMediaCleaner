@@ -205,6 +205,51 @@ function applySavedPrefsToForm(prefs) {
     state.aiExcludeFav = prefs.ai_exclude_fav;
     $("aiExcludeFav").checked = state.aiExcludeFav;
   }
+  if (typeof prefs.ai_only_fav === "boolean") {
+    state.aiOnlyFav = prefs.ai_only_fav;
+    $("aiOnlyFav").checked = state.aiOnlyFav;
+  }
+  if (prefs.ai_media_type) {
+    state.aiMediaType = prefs.ai_media_type;
+    $("aiMediaType").value = state.aiMediaType;
+  }
+  if (prefs.ai_preset) {
+    state.aiPreset = prefs.ai_preset;
+  }
+  if (prefs.sim_threshold) {
+    state.simThreshold = String(prefs.sim_threshold);
+    $("simThreshold").value = state.simThreshold;
+  }
+  if (prefs.sim_sort) {
+    state.simSort = prefs.sim_sort;
+    $("simSort").value = state.simSort;
+  }
+  if (typeof prefs.sim_exclude_gif === "boolean") {
+    state.simExcludeGif = prefs.sim_exclude_gif;
+    $("simExcludeGif").checked = state.simExcludeGif;
+  }
+  if (prefs.rec_fav_folder) {
+    state.recFavFolder = prefs.rec_fav_folder;
+  }
+  if (prefs.rec_min_kb !== undefined) {
+    state.recMinKb = String(prefs.rec_min_kb);
+    $("recMinKb").value = state.recMinKb;
+  }
+  if (prefs.target_fav_folder) {
+    state.targetFavFolder = prefs.target_fav_folder;
+  }
+  if (prefs.filter_media_type) {
+    state.mediaType = prefs.filter_media_type;
+    $("filterMediaType").value = state.mediaType;
+  }
+  if (prefs.filter_min_mb !== undefined) {
+    state.minMb = String(prefs.filter_min_mb);
+    $("filterMinMb").value = state.minMb;
+  }
+  if (prefs.filter_sort) {
+    state.sort = prefs.filter_sort;
+    $("filterSort").value = state.sort;
+  }
   syncSettingsUI();
 }
 
@@ -2133,6 +2178,7 @@ function renderAiSidebar(container) {
         state.expandedAiParents.add(el.dataset.aiParent);
       }
       state.aiPreset = pid;
+      savePrefs({ ai_preset: pid });
       state.aiCustomQuery = "";
       $("aiCustomQuery").value = "";
       state.page = 1;
@@ -2415,6 +2461,7 @@ function bindEvents() {
   };
   $("filterMediaType").addEventListener("change", (e) => {
     state.mediaType = e.target.value;
+    savePrefs({ filter_media_type: state.mediaType });
     reloadFromFirst();
   });
   $("filterMonth").addEventListener("change", (e) => {
@@ -2423,10 +2470,12 @@ function bindEvents() {
   });
   $("filterMinMb").addEventListener("change", (e) => {
     state.minMb = e.target.value;
+    savePrefs({ filter_min_mb: state.minMb });
     reloadFromFirst();
   });
   $("filterSort").addEventListener("change", (e) => {
     state.sort = e.target.value;
+    savePrefs({ filter_sort: state.sort });
     reloadFromFirst();
   });
   $("filterOnlyDup").addEventListener("change", (e) => {
@@ -2550,11 +2599,13 @@ function bindEvents() {
   });
   $("aiMediaType").addEventListener("change", (e) => {
     state.aiMediaType = e.target.value;
+    savePrefs({ ai_media_type: state.aiMediaType });
     state.page = 1;
     loadAiItems();
   });
   $("aiOnlyFav").addEventListener("change", (e) => {
     state.aiOnlyFav = e.target.checked;
+    savePrefs({ ai_only_fav: state.aiOnlyFav });
     if (state.aiOnlyFav && state.aiExcludeFav) {
       state.aiExcludeFav = false;
       $("aiExcludeFav").checked = false;
@@ -2569,6 +2620,7 @@ function bindEvents() {
     if (state.aiExcludeFav && state.aiOnlyFav) {
       state.aiOnlyFav = false;
       $("aiOnlyFav").checked = false;
+      savePrefs({ ai_only_fav: false });
     }
     state.page = 1;
     loadAiItems();
@@ -2604,6 +2656,7 @@ function bindEvents() {
   // Delete & Favorite buttons
   $("actionFavFolderSelect").addEventListener("change", (e) => {
     state.targetFavFolder = e.target.value;
+    savePrefs({ target_fav_folder: state.targetFavFolder });
   });
   $("btnFavSelected").addEventListener("click", () =>
     toggleFavorite([...state.selectedIds], true, $("actionFavFolderSelect").value)
@@ -2618,16 +2671,19 @@ function bindEvents() {
   // Similar image checker events
   $("simThreshold").addEventListener("change", (e) => {
     state.simThreshold = e.target.value;
+    savePrefs({ sim_threshold: state.simThreshold });
     state.simPage = 1;
     loadSimilarGroups();
   });
   $("simSort").addEventListener("change", (e) => {
     state.simSort = e.target.value;
+    savePrefs({ sim_sort: state.simSort });
     state.simPage = 1;
     loadSimilarGroups();
   });
   $("simExcludeGif").addEventListener("change", (e) => {
     state.simExcludeGif = e.target.checked;
+    savePrefs({ sim_exclude_gif: state.simExcludeGif });
     state.simPage = 1;
     loadSimilarGroups();
   });
@@ -2672,11 +2728,13 @@ function bindEvents() {
   $("btnDiscoverFeed").addEventListener("click", () => switchSidebarMode("discover"));
   $("recFavFolder").addEventListener("change", (e) => {
     state.recFavFolder = e.target.value;
+    savePrefs({ rec_fav_folder: state.recFavFolder });
     state.recPage = 1;
     loadDiscoverFeed();
   });
   $("recMinKb").addEventListener("change", (e) => {
     state.recMinKb = e.target.value;
+    savePrefs({ rec_min_kb: state.recMinKb });
     state.recPage = 1;
     loadDiscoverFeed();
   });
