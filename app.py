@@ -1327,7 +1327,10 @@ def make_handler(state: AppState):
                     self._send_json({"error": "文件不存在或超出安全边界"}, status=403)
                     return
                 if os.name == "nt":
-                    subprocess.Popen(["explorer", f"/select,{target}"])
+                    # Must pass /select,"<path>" with quotes ONLY around the path (not /select,)
+                    # otherwise explorer.exe falls back to Documents when path contains spaces (e.g. Tencent Files)
+                    resolved = str(target.resolve())
+                    subprocess.Popen(f'explorer /select,"{resolved}"')
                 self._send_json({"ok": True, "path": str(target)})
                 return
 
