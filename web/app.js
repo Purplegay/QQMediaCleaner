@@ -413,6 +413,7 @@ function renderFavFolderBar() {
       </button>`
     ),
     `<button type="button" class="fav-chip" id="btnNewFavFolder" style="border-style:dashed;">＋ 新建收藏夹</button>`,
+    `<button type="button" class="fav-chip" id="btnAutoClassifyFav" style="background:linear-gradient(135deg,#ec4899,#8b5cf6);border-color:transparent;color:#fff;font-weight:600;">✨ AI 一键智能分类</button>`,
   ];
   bar.innerHTML = chips.join("");
 
@@ -460,6 +461,31 @@ function renderFavFolderBar() {
         showToast(`已新建收藏夹「${name.trim()}」`);
       } catch (err) {
         showToast(err.message);
+      }
+    };
+  }
+
+  const aiClsBtn = $("btnAutoClassifyFav");
+  if (aiClsBtn) {
+    aiClsBtn.onclick = async () => {
+      const onlyDefault = window.confirm(
+        "点击「确定」：仅用 AI 自动归类「默认收藏」中尚未分类的图片；\n点击「取消」：重新用 AI 整理全部分类收藏夹？\n（如想放弃操作请点右上角关闭）"
+      );
+      try {
+        showToast("正在使用内置 CLIP 模型智能归类收藏...");
+        const res = await apiPost("/api/favorites/auto-classify", { only_default: onlyDefault });
+        updateFavoriteBadge(res.favorite_count, res.fav_folders);
+        loadItems();
+        if (res.moved > 0) {
+          const detail = Object.entries(res.breakdown || {})
+            .map(([k, v]) => `${k} ${v}张`)
+            .join("、");
+          showToast(`✨ AI 已自动归类 ${res.moved} 张收藏：${detail}`);
+        } else {
+          showToast("没有需要重新归类的收藏（请确认已在「AI 聚拢」建库）");
+        }
+      } catch (err) {
+        showToast(`AI 分类失败：${err.message}`);
       }
     };
   }

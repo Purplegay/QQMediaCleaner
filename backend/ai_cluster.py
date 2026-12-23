@@ -1062,6 +1062,57 @@ class LocalAIClusterEngine:
             "all_ids": [it["id"] for _sc, it in hits],
         }
 
+    def classify_favorite_keys(
+        self, fav_keys: list[str], min_confidence: float = 0.55
+    ) -> dict[str, str]:
+        """Auto-assign each favorited media_key to its best matching semantic favorite folder."""
+        folder_map = [
+            ("beauty", "美女写真"),
+            ("anime", "二次元壁纸"),
+            ("game", "游戏截图"),
+            ("meme", "表情包"),
+            ("screenshot", "聊天截图"),
+            ("life_people", "生活合照"),
+            ("pet", "萌宠"),
+            ("food", "美食"),
+            ("scenery", "风景"),
+            ("goods", "数码手办"),
+        ]
+        with self.lock:
+            valid_keys = [k for k in fav_keys if k in self._embeddings]
+            if not valid_keys or not self.is_model_ready():
+                return {}
+            mat = np.stack([self._embeddings[k] for k in valid_keys], axis=0).astype(np.float32)
+
+        all_prompts: list[str] = []
+        for pid, _fname in folder_map:
+            all_prompts.extend(PRESETS[pid]["positive"])
+            all_prompts.extend(PRESETS[pid]["negative"])
+        unique_prompts = list(dict.fromkeys(all_prompts))
+        prompt_mat = self.encode_texts(unique_prompts)
+        p_idx = {p: i for i, p in enumerate(unique_prompts)}
+        sim_all = mat @ prompt_mat.T
+
+        scores = np.zeros((len(valid_keys), len(folder_map)), dtype=np.float32)
+        for col, (pid, _fname) in enumerate(folder_map):
+            spec = PRESETS[pid]
+            pos_cols = [p_idx[p] for p in spec["positive"]]
+            neg_cols = [p_idx[p] for p in spec["negative"]]
+            pos_best = np.max(sim_all[:, pos_cols], axis=1)
+            neg_best = np.max(sim_all[:, neg_cols], axis=1)
+            diff = np.clip((pos_best - neg_best) * 45.0, -20.0, 20.0)
+            probs = 1.0 / (1.0 + np.exp(-diff))
+            probs = np.where(pos_best >= 0.20, probs, probs * 0.5)
+            scores[:, col] = probs
+
+        assignments: dict[str, str] = {}
+        best_cols = np.argmax(scores, axis=1)
+        best_vals = np.max(scores, axis=1)
+        for k, col, val in zip(valid_keys, best_cols.tolist(), best_vals.tolist()):
+            if float(val) >= min_confidence:
+                assignments[k] = folder_map[col][1]
+        return assignments
+
     def recommend(
         self,
         items: list[dict[str, Any]],

@@ -753,6 +753,43 @@ class AppState:
             "fav_folders": folder_stats,
         }
 
+    def auto_classify_favorites(self, only_default: bool = True) -> dict[str, Any]:
+        with self.lock:
+            target_keys = [
+                mk
+                for mk, folder in self.favorites.items()
+                if (not only_default or folder == "默认收藏")
+            ]
+        if not target_keys:
+            return {
+                "moved": 0,
+                "breakdown": {},
+                "fav_folders": self._compute_fav_folder_stats_locked(),
+                "favorite_count": len(self.favorites),
+            }
+
+        assignments = self.ai_engine.classify_favorite_keys(target_keys, min_confidence=0.55)
+        breakdown: dict[str, int] = {}
+        moved = 0
+        with self.lock:
+            for mk, new_folder in assignments.items():
+                if mk not in self.favorites:
+                    continue
+                if new_folder not in self.fav_folders:
+                    self.fav_folders.append(new_folder)
+                if self.favorites[mk] != new_folder:
+                    self.favorites[mk] = new_folder
+                    moved += 1
+                    breakdown[new_folder] = breakdown.get(new_folder, 0) + 1
+            self._persist_favorites_locked()
+            return {
+                "moved": moved,
+                "checked": len(target_keys),
+                "breakdown": breakdown,
+                "fav_folders": self._compute_fav_folder_stats_locked(),
+                "favorite_count": len(self.favorites),
+            }
+
     def manage_fav_folder(self, action: str, name: str) -> dict[str, Any]:
         clean = name.strip()
         if not clean:
@@ -1479,6 +1516,15 @@ def make_handler(state: AppState):
                     self._send_json(res)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if path == "/api/favorites/auto-classify":
+                only_default = bool(body.get("only_default", True))
+                try:
+                    res = state.auto_classify_favorites(only_default=only_default)
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
                 return
 
             if path == "/api/dislike":
