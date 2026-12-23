@@ -150,6 +150,7 @@ class AppState:
         month = (params.get("month") or ["all"])[0]
         only_dup = (params.get("only_dup") or ["0"])[0] == "1"
         only_fav = (params.get("only_fav") or ["0"])[0] == "1"
+        hide_video_thumbs = (params.get("hide_video_thumbs") or ["0"])[0] == "1"
         min_mb = float((params.get("min_mb") or ["0"])[0] or 0)
         q = (params.get("q") or [""])[0].strip().lower()
         sort_by = (params.get("sort") or ["time_desc"])[0]
@@ -183,6 +184,8 @@ class AppState:
                 if only_dup and not it.get("is_duplicate"):
                     continue
                 if only_fav and it.get("media_key") not in self.favorites:
+                    continue
+                if hide_video_thumbs and it.get("media_type") == "video" and not it.get("is_video_file", True):
                     continue
                 if min_bytes > 0 and it["total_size"] < min_bytes:
                     continue
@@ -373,6 +376,7 @@ class AppState:
         """Cluster media items into burst chat sessions by time gap."""
         gap_minutes = max(1, min(1440, int((params.get("gap_minutes") or ["5"])[0] or 5)))
         only_unassigned = (params.get("only_unassigned") or ["1"])[0] == "1"
+        hide_video_thumbs = (params.get("hide_video_thumbs") or ["0"])[0] == "1"
         min_count = max(1, int((params.get("min_count") or ["2"])[0] or 2))
         sort_by = (params.get("sort") or ["size_desc"])[0]
         page = max(1, int((params.get("page") or ["1"])[0] or 1))
@@ -384,6 +388,7 @@ class AppState:
                 it
                 for it in self.items
                 if (not only_unassigned or it.get("source_id") == "unassigned")
+                and (not hide_video_thumbs or it.get("media_type") != "video" or it.get("is_video_file", True))
             ]
 
         pool.sort(key=lambda x: x["mtime"])
@@ -938,8 +943,13 @@ def make_handler(state: AppState):
 
             if path == "/api/ai/status":
                 threshold = max(0.1, min(0.99, float((qs.get("threshold") or ["0.65"])[0] or 0.65)))
+                hide_vt = (qs.get("hide_video_thumbs") or ["0"])[0] == "1"
                 with state.lock:
-                    items_ref = list(state.items)
+                    items_ref = [
+                        it
+                        for it in state.items
+                        if not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True)
+                    ]
                 self._send_json(state.ai_engine.status(items_ref, threshold=threshold))
                 return
 
@@ -950,10 +960,15 @@ def make_handler(state: AppState):
                 sort_by = (qs.get("sort") or ["score_desc"])[0]
                 media_type = (qs.get("media_type") or ["all"])[0]
                 only_fav = (qs.get("only_fav") or ["0"])[0] == "1"
+                hide_vt = (qs.get("hide_video_thumbs") or ["0"])[0] == "1"
                 page = max(1, int((qs.get("page") or ["1"])[0] or 1))
                 page_size = min(200, max(10, int((qs.get("page_size") or ["60"])[0] or 60)))
                 with state.lock:
-                    items_ref = list(state.items)
+                    items_ref = [
+                        it
+                        for it in state.items
+                        if not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True)
+                    ]
                     favs = set(state.favorites)
                 try:
                     res = state.ai_engine.query(

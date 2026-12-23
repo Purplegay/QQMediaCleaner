@@ -37,6 +37,7 @@ const state = {
   skipFavoritesOnDelete: true,
   gridDensity: "normal",
   aiExpandAll: false,
+  hideVideoThumbs: false,
   expandedAiParents: new Set(["beauty"]),
 };
 
@@ -149,6 +150,9 @@ function applySavedPrefsToForm(prefs) {
   if (typeof prefs.ai_expand_all === "boolean") {
     state.aiExpandAll = prefs.ai_expand_all;
   }
+  if (typeof prefs.hide_video_thumbs === "boolean") {
+    state.hideVideoThumbs = prefs.hide_video_thumbs;
+  }
   syncSettingsUI();
 }
 
@@ -160,6 +164,9 @@ function syncSettingsUI() {
   $("setGridDensity").value = state.gridDensity;
   $("setPageSize").value = String(state.pageSize);
   $("setAiExpandAll").checked = state.aiExpandAll;
+  $("setHideVideoThumbs").checked = state.hideVideoThumbs;
+  $("filterHideVideoThumbs").checked = state.hideVideoThumbs;
+  $("aiHideVideoThumbs").checked = state.hideVideoThumbs;
 
   const grid = $("mediaGrid");
   grid.classList.remove("density-compact", "density-large");
@@ -610,6 +617,7 @@ async function loadItems() {
     min_mb: state.minMb,
     only_dup: state.onlyDup ? "1" : "0",
     only_fav: state.onlyFav ? "1" : "0",
+    hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     q: state.itemSearch,
     sort: state.sort,
     page: String(state.page),
@@ -915,12 +923,14 @@ function switchSidebarMode(mode) {
 }
 
 async function refreshAiStatus(alsoQuery = false) {
+  const hvt = state.hideVideoThumbs ? "1" : "0";
   try {
-    state.aiStatus = await apiGet(`/api/ai/status?threshold=${encodeURIComponent(String(state.aiThreshold))}`);
+    state.aiStatus = await apiGet(`/api/ai/status?threshold=${encodeURIComponent(String(state.aiThreshold))}&hide_video_thumbs=${hvt}`);
     renderGroupList();
     if (state.aiStatus.running && !state.aiPollTimer) {
       state.aiPollTimer = setInterval(async () => {
-        state.aiStatus = await apiGet(`/api/ai/status?threshold=${encodeURIComponent(String(state.aiThreshold))}`);
+        const curHvt = state.hideVideoThumbs ? "1" : "0";
+        state.aiStatus = await apiGet(`/api/ai/status?threshold=${encodeURIComponent(String(state.aiThreshold))}&hide_video_thumbs=${curHvt}`);
         renderGroupList();
         if (state.aiStatus.indexed_in_current > 0) {
           await loadAiItems();
@@ -1095,6 +1105,7 @@ async function loadAiItems() {
     sort: state.aiSort,
     media_type: state.aiMediaType,
     only_fav: state.aiOnlyFav ? "1" : "0",
+    hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     page: String(state.page),
     page_size: String(state.pageSize),
   });
@@ -1119,6 +1130,7 @@ async function loadSessions() {
     min_count: $("sessMinCount").value,
     sort: $("sessSort").value,
     only_unassigned: $("sessOnlyUnassigned").checked ? "1" : "0",
+    hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     page: String(state.sessionPage),
     page_size: "20",
   });
@@ -1377,6 +1389,22 @@ function bindEvents() {
     state.onlyFav = e.target.checked;
     reloadFromFirst();
   });
+  const onToggleHideVideoThumbs = (checked) => {
+    state.hideVideoThumbs = checked;
+    savePrefs({ hide_video_thumbs: checked });
+    syncSettingsUI();
+    state.page = 1;
+    state.sessionPage = 1;
+    if (state.sidebarMode === "ai") {
+      refreshAiStatus(true);
+    } else if (state.sidebarMode === "session") {
+      loadSessions();
+    } else {
+      loadItems();
+    }
+  };
+  $("filterHideVideoThumbs").addEventListener("change", (e) => onToggleHideVideoThumbs(e.target.checked));
+  $("aiHideVideoThumbs").addEventListener("change", (e) => onToggleHideVideoThumbs(e.target.checked));
 
   let searchDebounce = null;
   $("itemSearchInput").addEventListener("input", (e) => {
@@ -1518,6 +1546,7 @@ function bindEvents() {
     state.gridDensity = $("setGridDensity").value;
     state.pageSize = Number($("setPageSize").value) || 60;
     state.aiExpandAll = $("setAiExpandAll").checked;
+    state.hideVideoThumbs = $("setHideVideoThumbs").checked;
     savePrefs({
       skip_recycle_confirm: state.skipRecycleConfirm,
       skip_favorites_on_delete: state.skipFavoritesOnDelete,
@@ -1525,14 +1554,16 @@ function bindEvents() {
       grid_density: state.gridDensity,
       page_size: state.pageSize,
       ai_expand_all: state.aiExpandAll,
+      hide_video_thumbs: state.hideVideoThumbs,
     });
     syncSettingsUI();
     $("settingsModal").classList.add("hidden");
     showToast("设置已保存并立即生效");
     if (state.sidebarMode === "ai") {
-      renderGroupList();
-      loadAiItems();
-    } else if (state.sidebarMode !== "session") {
+      refreshAiStatus(true);
+    } else if (state.sidebarMode === "session") {
+      loadSessions();
+    } else {
       loadItems();
     }
   });
@@ -1544,6 +1575,7 @@ function bindEvents() {
     state.gridDensity = "normal";
     state.pageSize = 60;
     state.aiExpandAll = false;
+    state.hideVideoThumbs = false;
     $("chkIncludeThumbs").checked = true;
     syncSettingsUI();
     showToast("已恢复默认设置");

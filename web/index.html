@@ -124,6 +124,11 @@
               <input type="checkbox" id="filterOnlyFav" />
               <span>★ 仅收藏</span>
             </label>
+
+            <label class="checkbox-inline" title="隐藏没有原 .mp4 的孤立视频封面缓存">
+              <input type="checkbox" id="filterHideVideoThumbs" />
+              <span>省略视频封面</span>
+            </label>
           </div>
 
           <div class="toolbar-right">
@@ -156,6 +161,10 @@
             <label class="checkbox-inline" style="color:#fbbf24;">
               <input type="checkbox" id="aiOnlyFav" />
               <span>★ 仅收藏</span>
+            </label>
+            <label class="checkbox-inline" title="隐藏没有原 .mp4 的孤立视频封面缓存">
+              <input type="checkbox" id="aiHideVideoThumbs" />
+              <span>省略视频封面</span>
             </label>
             <input type="search" id="aiCustomQuery" class="input input-sm" style="width:165px;" placeholder="自定义搜图（猫/游戏）..." />
             <button class="btn btn-sm btn-primary" id="btnAiRunQuery">聚拢</button>
@@ -480,6 +489,10 @@
         <label class="checkbox-inline">
           <input type="checkbox" id="setAiExpandAll" />
           <span>AI 聚拢默认展开全部 36 个精细子分支（关闭时仅展开当前选中大类）</span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setHideVideoThumbs" />
+          <span>省略无原视频的封面缓存（全局隐藏孤立 Video/Thumb 缩略图）</span>
         </label>
 
         <div class="settings-section-title">其他工具</div>
