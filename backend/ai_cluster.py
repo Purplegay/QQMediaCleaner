@@ -961,6 +961,7 @@ class LocalAIClusterEngine:
         sort_by: str = "score_desc",
         media_type: str = "all",
         only_fav: bool = False,
+        exclude_fav: bool = False,
         min_kb: float = 0.0,
         favorites: set[str] | None = None,
         page: int = 1,
@@ -1019,6 +1020,8 @@ class LocalAIClusterEngine:
             if media_type != "all" and it.get("media_type") != media_type:
                 continue
             if only_fav and it.get("media_key") not in fav_set:
+                continue
+            if exclude_fav and it.get("media_key") in fav_set:
                 continue
             if min_bytes > 0 and it.get("total_size", it.get("size", 0)) < min_bytes:
                 continue

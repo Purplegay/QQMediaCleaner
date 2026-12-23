@@ -1198,6 +1198,7 @@ def make_handler(state: AppState):
                 sort_by = (qs.get("sort") or ["score_desc"])[0]
                 media_type = (qs.get("media_type") or ["all"])[0]
                 only_fav = (qs.get("only_fav") or ["0"])[0] == "1"
+                exclude_fav = (qs.get("exclude_fav") or ["0"])[0] == "1"
                 min_kb = float((qs.get("min_kb") or ["0"])[0] or 0)
                 hide_vt = (qs.get("hide_video_thumbs") or ["0"])[0] == "1"
                 page = max(1, int((qs.get("page") or ["1"])[0] or 1))
@@ -1219,6 +1220,7 @@ def make_handler(state: AppState):
                         sort_by=sort_by,
                         media_type=media_type,
                         only_fav=only_fav,
+                        exclude_fav=exclude_fav,
                         min_kb=min_kb,
                         favorites=favs,
                         page=page,

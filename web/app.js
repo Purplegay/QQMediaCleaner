@@ -33,6 +33,7 @@ const state = {
   aiMinKb: "0",
   aiMediaType: "all",
   aiOnlyFav: false,
+  aiExcludeFav: false,
   aiCustomQuery: "",
   aiStatus: null,
   aiPollTimer: null,
@@ -183,6 +184,10 @@ function applySavedPrefsToForm(prefs) {
   if (prefs.ai_min_kb !== undefined) {
     state.aiMinKb = String(prefs.ai_min_kb);
     $("aiMinKb").value = state.aiMinKb;
+  }
+  if (typeof prefs.ai_exclude_fav === "boolean") {
+    state.aiExcludeFav = prefs.ai_exclude_fav;
+    $("aiExcludeFav").checked = state.aiExcludeFav;
   }
   syncSettingsUI();
 }
@@ -1821,6 +1826,7 @@ async function loadAiItems() {
     min_kb: state.aiMinKb,
     media_type: state.aiMediaType,
     only_fav: state.aiOnlyFav ? "1" : "0",
+    exclude_fav: state.aiExcludeFav ? "1" : "0",
     hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     page: String(state.page),
     page_size: String(state.pageSize),
@@ -2215,6 +2221,21 @@ function bindEvents() {
   });
   $("aiOnlyFav").addEventListener("change", (e) => {
     state.aiOnlyFav = e.target.checked;
+    if (state.aiOnlyFav && state.aiExcludeFav) {
+      state.aiExcludeFav = false;
+      $("aiExcludeFav").checked = false;
+      savePrefs({ ai_exclude_fav: false });
+    }
+    state.page = 1;
+    loadAiItems();
+  });
+  $("aiExcludeFav").addEventListener("change", (e) => {
+    state.aiExcludeFav = e.target.checked;
+    savePrefs({ ai_exclude_fav: state.aiExcludeFav });
+    if (state.aiExcludeFav && state.aiOnlyFav) {
+      state.aiOnlyFav = false;
+      $("aiOnlyFav").checked = false;
+    }
     state.page = 1;
     loadAiItems();
   });
