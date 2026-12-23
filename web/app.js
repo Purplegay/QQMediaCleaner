@@ -878,7 +878,7 @@ async function deleteTrashPermanent(trashIds, deleteAll) {
   }
 }
 
-function applySummary(summary) {
+function applySummary(summary, opts = {}) {
   state.summary = summary;
   if (Array.isArray(summary.feature_groups)) {
     state.featureGroups = summary.feature_groups;
@@ -892,6 +892,8 @@ function applySummary(summary) {
   $("statGroupCount").textContent = String((summary.groups || []).length);
   updateFavoriteBadge(summary.favorite_count || 0, summary.fav_folders || null);
   updateTrashBadge(summary.trash_summary);
+
+  if (opts.skipSidebarRender) return;
 
   // Months select
   const monthSel = $("filterMonth");
@@ -1871,6 +1873,78 @@ function navigatePreview(delta) {
   openPreview(state.previewList[nextIdx], state.previewList);
 }
 
+function removeGridCardsInPlace(idList) {
+  if (!idList || !idList.length) return;
+  const rmSet = new Set(idList);
+  state.currentItems = state.currentItems.filter((x) => !rmSet.has(x.id));
+  state.allFilteredIds = state.allFilteredIds.filter((x) => !rmSet.has(x));
+  if (Array.isArray(state.previewList) && state.previewList.length) {
+    state.previewList = state.previewList.filter((x) => !rmSet.has(x.id));
+  }
+  const grid = $("mediaGrid");
+  if (!grid) return;
+  idList.forEach((id) => {
+    const card = grid.querySelector(`.media-card[data-id="${CSS.escape(id)}"]`);
+    if (card) {
+      card.style.transition = "opacity 0.16s ease, transform 0.16s ease";
+      card.style.opacity = "0";
+      card.style.transform = "scale(0.92)";
+      card.style.pointerEvents = "none";
+      setTimeout(() => {
+        card.remove();
+        if (!grid.querySelector(".media-card") && state.currentItems.length === 0) {
+          if (state.hasMorePages && state.infiniteScroll) {
+            if (state.sidebarMode === "ai") loadAiItems(true);
+            else loadItems(true);
+          } else {
+            grid.innerHTML = `<div class="empty-hint" style="grid-column:1/-1;">当前筛选条件下没有图片或视频</div>`;
+          }
+        }
+      }, 160);
+    }
+  });
+}
+
+function updateGridCardFavoriteInPlace(itemIds, favorite, res) {
+  const idSet = new Set(itemIds);
+  const grid = $("mediaGrid");
+  const isAi = state.sidebarMode === "ai";
+  const shouldRemove =
+    (isAi && state.aiExcludeFav && favorite) ||
+    (isAi && state.aiOnlyFav && !favorite) ||
+    (!isAi && state.onlyFav && !favorite) ||
+    (!isAi && state.onlyFav && state.activeFavFolder !== "all" && favorite && res && res.folder && res.folder !== state.activeFavFolder);
+
+  if (shouldRemove) {
+    removeGridCardsInPlace(itemIds);
+    return;
+  }
+
+  const nextFolder = favorite ? (res && res.folder) || state.targetFavFolder || "默认收藏" : "";
+  state.currentItems.forEach((it) => {
+    if (!idSet.has(it.id)) return;
+    it.is_favorite = favorite;
+    it.fav_folder = nextFolder;
+    if (!grid) return;
+    const card = grid.querySelector(`.media-card[data-id="${CSS.escape(it.id)}"]`);
+    if (!card) return;
+    const favBtn = card.querySelector(".media-fav-btn");
+    if (favBtn) {
+      favBtn.classList.toggle("active", favorite);
+      favBtn.dataset.favState = favorite ? "1" : "0";
+      favBtn.textContent = favorite ? "★" : "☆";
+      favBtn.title = favorite ? "取消收藏" : "加入收藏（防误删）";
+    }
+    const metaRight = card.querySelector(".media-meta-row span:last-child");
+    if (metaRight) {
+      const thumbHint = it.linked_thumbs?.length ? ` (+${it.linked_thumbs.length}缩略图)` : "";
+      metaRight.textContent = nextFolder
+        ? `★ ${nextFolder}${thumbHint}`
+        : `${it.sender_name || it.category || ""}${thumbHint}`;
+    }
+  });
+}
+
 async function toggleFavorite(itemIds, favorite, folder = null) {
   if (!itemIds.length) return null;
   const isManualFolder = Boolean(folder);
@@ -1902,10 +1976,11 @@ async function toggleFavorite(itemIds, favorite, folder = null) {
       await loadSessions();
     } else if (state.sidebarMode === "discover") {
       // card already dismissed cleanly in discover mode
-    } else if (state.sidebarMode === "ai") {
-      await loadAiItems();
+    } else if (state.sidebarMode === "similar") {
+      // keep similar cards in place
     } else {
-      await loadItems();
+      // Update single card(s) in-place or smoothly remove & shift following cards up (no full refresh)
+      updateGridCardFavoriteInPlace(itemIds, favorite, res);
     }
     return res;
   } catch (err) {
@@ -1932,10 +2007,19 @@ async function performDelete(ids, permanent) {
       permanent,
       skip_favorites: state.skipFavoritesOnDelete,
     });
+    const skippedFav = state.skipFavoritesOnDelete;
+    const actuallyRemovedIds = ids.filter((id) => {
+      if (!skippedFav) return true;
+      const it = state.currentItems.find((x) => x.id === id);
+      return !it || !it.is_favorite;
+    });
     ids.forEach((id) => state.selectedIds.delete(id));
-    applySummary(res.state);
+    applySummary(res.state, {
+      skipSidebarRender: state.sidebarMode === "ai" || state.sidebarMode === "similar" || state.sidebarMode === "discover",
+    });
     if (state.sidebarMode === "ai") {
-      await refreshAiStatus(true);
+      // Remove deleted cards in-place so remaining cards shift up smoothly without resetting scroll
+      removeGridCardsInPlace(actuallyRemovedIds);
     } else if (state.sidebarMode === "similar") {
       // Remove deleted items in-place without triggering a full similar-image rescan
       const delSet = new Set(ids);
@@ -1964,7 +2048,8 @@ async function performDelete(ids, permanent) {
     } else if (state.sidebarMode === "session") {
       await loadSessions();
     } else {
-      await loadItems();
+      // Remove deleted cards in-place so remaining cards shift up smoothly without resetting scroll
+      removeGridCardsInPlace(actuallyRemovedIds);
     }
     updateActionBar();
     const skipHint = res.skipped_favorites ? `（已自动保护跳过 ${res.skipped_favorites} 个收藏文件）` : "";
