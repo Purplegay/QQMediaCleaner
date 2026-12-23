@@ -536,21 +536,23 @@ function renderFavFolderBar() {
   const aiClsBtn = $("btnAutoClassifyFav");
   if (aiClsBtn) {
     aiClsBtn.onclick = async () => {
-      const onlyDefault = window.confirm(
-        "点击「确定」：仅用 AI 自动归类「默认收藏」中尚未分类的图片；\n点击「取消」：重新用 AI 整理全部分类收藏夹？\n（如想放弃操作请点右上角关闭）"
+      const ok = window.confirm(
+        "将使用 AI 自动归类「默认收藏」中尚未分类的图片。\n（所有已建好的自定义收藏夹与 ArcFace 人物子收藏夹会自动保护，不会被覆盖）\n\n是否开始？"
       );
+      if (!ok) return;
       try {
-        showToast("正在使用内置 CLIP 模型智能归类收藏...");
-        const res = await apiPost("/api/favorites/auto-classify", { only_default: onlyDefault });
+        showToast("正在使用内置 CLIP 模型智能归类未分类收藏...");
+        const res = await apiPost("/api/favorites/auto-classify", { only_default: true });
         updateFavoriteBadge(res.favorite_count, res.fav_folders);
         loadItems();
+        const protHint = res.protected_custom ? `（已自动保护 ${res.protected_custom} 张自定义/人物子夹图片）` : "";
         if (res.moved > 0) {
           const detail = Object.entries(res.breakdown || {})
             .map(([k, v]) => `${k} ${v}张`)
             .join("、");
-          showToast(`✨ AI 已自动归类 ${res.moved} 张收藏：${detail}`);
+          showToast(`✨ AI 已自动归类 ${res.moved} 张收藏：${detail}${protHint}`);
         } else {
-          showToast("没有需要重新归类的收藏（请确认已在「AI 聚拢」建库）");
+          showToast(`「默认收藏」里暂无需要归类的图片${protHint}`);
         }
       } catch (err) {
         showToast(`AI 分类失败：${err.message}`);
@@ -675,7 +677,12 @@ async function loadFavSubClusters() {
       btn.addEventListener("click", async () => {
         const cl = cMap.get(btn.dataset.fclSave);
         if (!cl) return;
-        const name = window.prompt("请输入新子收藏夹名称：", cl.suggested_name);
+        const prefix =
+          !isAiCtx && state.activeFavFolder && state.activeFavFolder !== "all" && state.activeFavFolder !== "默认收藏"
+            ? `${state.activeFavFolder} / `
+            : "";
+        const defaultName = `${prefix}${cl.suggested_name}`;
+        const name = window.prompt("请输入新子收藏夹名称（受保护，不会被 AI 一键分类覆盖）：", defaultName);
         if (!name || !name.trim()) return;
         await toggleFavorite(cl.item_ids, true, name.trim());
         if (!isAiCtx) {

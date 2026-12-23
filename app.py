@@ -822,16 +822,35 @@ class AppState:
             "fav_folders": folder_stats,
         }
 
-    def auto_classify_favorites(self, only_default: bool = True) -> dict[str, Any]:
+    AI_SYSTEM_FAV_FOLDERS = {
+        "默认收藏",
+        "人像写真",
+        "二次元壁纸",
+        "表情包",
+        "重要资料",
+        "数码手办",
+        "游戏截图",
+        "萌宠",
+        "风景旅行",
+        "美食餐饮",
+    }
+
+    def auto_classify_favorites(
+        self, only_default: bool = True, protect_custom: bool = True
+    ) -> dict[str, Any]:
         with self.lock:
-            target_keys = [
-                mk
-                for mk, folder in self.favorites.items()
-                if (not only_default or folder == "默认收藏")
-            ]
+            target_keys = []
+            protected_custom = 0
+            for mk, folder in self.favorites.items():
+                if protect_custom and folder not in self.AI_SYSTEM_FAV_FOLDERS:
+                    protected_custom += 1
+                    continue
+                if not only_default or folder == "默认收藏":
+                    target_keys.append(mk)
         if not target_keys:
             return {
                 "moved": 0,
+                "protected_custom": protected_custom,
                 "breakdown": {},
                 "fav_folders": self._compute_fav_folder_stats_locked(),
                 "favorite_count": len(self.favorites),
@@ -844,6 +863,8 @@ class AppState:
             for mk, new_folder in assignments.items():
                 if mk not in self.favorites:
                     continue
+                if protect_custom and self.favorites[mk] not in self.AI_SYSTEM_FAV_FOLDERS:
+                    continue
                 if new_folder not in self.fav_folders:
                     self.fav_folders.append(new_folder)
                 if self.favorites[mk] != new_folder:
@@ -854,6 +875,7 @@ class AppState:
             return {
                 "moved": moved,
                 "checked": len(target_keys),
+                "protected_custom": protected_custom,
                 "breakdown": breakdown,
                 "fav_folders": self._compute_fav_folder_stats_locked(),
                 "favorite_count": len(self.favorites),
