@@ -824,16 +824,52 @@ class AppState:
             parent["total_bytes"] += stats[child]["total_bytes"]
         return list(stats.values())
 
-    def save_fav_subfolder(self, parent: str, name: str, item_ids: list[str]) -> dict[str, Any]:
+    def favorite_subclusters(self, folder: str, mode: str, threshold: float) -> dict[str, Any]:
+        with self.lock:
+            account = self.account_dir
+            face_engine, ai_engine = self.face_engine, self.ai_engine
+            use_faces = mode == "arcface" and face_engine.is_model_ready()
+            # Resolve descendants to the immediate child visible at the current level.
+            branches = {}
+            if use_faces and folder != "all":
+                for child in sorted(self.fav_parents, key=len):
+                    parent = self.fav_parents[child]
+                    if parent == folder:
+                        branches[child] = child
+                    elif parent in branches:
+                        branches[child] = branches[parent]
+            candidates, references = [], []
+            for it in self.items:
+                current = self.favorites.get(it.get("media_key", ""))
+                if not current:
+                    continue
+                if folder == "all" or current == folder:
+                    candidates.append(it)
+                elif current in branches:
+                    references.append((branches[current], it))
+        if use_faces:
+            return face_engine.cluster_faces(account, candidates, threshold=threshold, references=references)
+        result = ai_engine.cluster_favorites_subgroups(candidates, threshold=threshold)
+        result["mode"] = "clip"
+        return result
+
+    def save_fav_subfolder(
+        self, parent: str, name: str, item_ids: list[str], *, existing_folder: str = ""
+    ) -> dict[str, Any]:
         name = name.strip()
-        if not name:
-            raise ValueError("子分类名称不能为空")
         with self.lock:
             if parent not in self.fav_folders or parent == "all":
                 raise ValueError("请先选择已有收藏夹")
-            child = f"{parent} / {name}"
-            if child in self.fav_folders:
-                raise ValueError("该名称已存在，请换个名称，或勾选本组后收藏到已有分类")
+            if existing_folder:
+                child = existing_folder
+                if self.fav_parents.get(child) != parent or child not in self.fav_folders:
+                    raise ValueError("目标子分类已变化，请重新聚类")
+            else:
+                if not name:
+                    raise ValueError("子分类名称不能为空")
+                child = f"{parent} / {name}"
+                if child in self.fav_folders:
+                    raise ValueError("该名称已存在，请选择已有子分类或换个名称")
             # A result may be stale or overlap another face group in the same photo.
             if not item_ids or any(
                 self.favorites.get(self.item_by_id.get(iid, {}).get("media_key")) != parent
@@ -1580,22 +1616,8 @@ def make_handler(state: AppState):
                 mode = (qs.get("mode") or ["arcface"])[0]
                 default_th = "0.45" if mode == "arcface" else "0.86"
                 threshold = max(0.25, min(0.96, float((qs.get("threshold") or [default_th])[0] or default_th)))
-                with state.lock:
-                    acc_dir = state.account_dir
-                    fav_items = []
-                    for it in state.items:
-                        f = state.favorites.get(it.get("media_key", ""))
-                        if not f:
-                            continue
-                        if fav_folder != "all" and f != fav_folder:
-                            continue
-                        fav_items.append(it)
                 try:
-                    if mode == "arcface" and state.face_engine.is_model_ready():
-                        res = state.face_engine.cluster_faces(acc_dir, fav_items, threshold=threshold)
-                    else:
-                        res = state.ai_engine.cluster_favorites_subgroups(fav_items, threshold=threshold)
-                        res["mode"] = "clip"
+                    res = state.favorite_subclusters(fav_folder, mode, threshold)
                     self._send_json(res)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=500)
@@ -1786,7 +1808,8 @@ def make_handler(state: AppState):
                     return
                 try:
                     res = state.save_fav_subfolder(
-                        str(body.get("parent") or ""), str(body.get("name") or ""), [str(i) for i in ids]
+                        str(body.get("parent") or ""), str(body.get("name") or ""), [str(i) for i in ids],
+                        existing_folder=str(body.get("existing_folder") or ""),
                     )
                     self._send_json(res)
                 except ValueError as exc:

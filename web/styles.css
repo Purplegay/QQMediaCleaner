@@ -1207,6 +1207,25 @@ body {
   pointer-events: none;
 }
 
+#favClusterList [data-fcl-target] { max-width: 220px; }
+#favClusterList .face-matches { max-height: 280px; overflow-y: auto; }
+#favClusterList .face-reference {
+  height: 88px;
+  border: 2px solid #60a5fa;
+  cursor: default;
+}
+.face-reference span {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: rgba(15, 23, 42, 0.85);
+  color: #bfdbfe;
+  font-size: 12px;
+  text-align: center;
+  padding: 3px;
+}
+
 .quick-chips {
   display: flex;
   flex-wrap: wrap;

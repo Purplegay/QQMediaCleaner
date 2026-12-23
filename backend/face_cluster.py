@@ -234,6 +234,7 @@ class LocalArcFaceEngine:
         account_dir: str,
         items: list[dict[str, Any]],
         threshold: float = 0.45,
+        references: list[tuple[str, dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Cluster images by ArcFace 512-d facial identity across outfits & backgrounds."""
         self.bind_account(account_dir)
@@ -245,45 +246,58 @@ class LocalArcFaceEngine:
         seen_keys: set[str] = set()
         no_face_count = 0
 
-        for it in items:
-            mk = it.get("media_key", "")
-            if not mk or mk in seen_keys:
-                continue
-            seen_keys.add(mk)
+        def faces(it: dict[str, Any]) -> list[np.ndarray]:
+            nonlocal dirty
+            mk = it["media_key"]
             with self.lock:
                 cached = self._face_cache.get(mk)
             if cached is None:
-                img_path = Path(it.get("path") or it.get("thumb_path") or "")
-                if not img_path.is_file() or it.get("is_video_file"):
-                    cached = []
-                else:
-                    cached = self.extract_faces(img_path)
+                path = Path(it.get("path") or it.get("thumb_path") or "")
+                cached = self.extract_faces(path) if path.is_file() and not it.get("is_video_file") else []
                 with self.lock:
                     self._face_cache[mk] = cached
                 dirty = True
+            return cached
 
+        # Only single-face images can identify an existing folder unambiguously.
+        anchors = []
+        anchor_keys = set()
+        for folder, it in references or []:
+            key = it.get("media_key")
+            if not key or key in anchor_keys:
+                continue
+            anchor_keys.add(key)
+            vectors = faces(it)
+            if len(vectors) == 1:
+                anchors.append((folder, it, vectors[0]))
+        anchor_mat = np.stack([a[2] for a in anchors]).astype(np.float32) if anchors else None
+        matches: dict[str, list[tuple[dict, int, float]]] = {}
+        face_count = 0
+        for it in items:
+            mk = it.get("media_key", "")
+            if not mk or mk in seen_keys or mk in anchor_keys:
+                continue
+            seen_keys.add(mk)
+            cached = faces(it)
+            face_count += len(cached)
             if not cached:
                 no_face_count += 1
-            else:
-                for vec in cached:
-                    face_records.append((it, vec))
+                continue
+            if anchor_mat is not None and len(cached) == 1:
+                scores = anchor_mat @ cached[0].astype(np.float32)
+                hits = np.flatnonzero(scores >= threshold)
+                if len({anchors[i][0] for i in hits}) == 1:
+                    best = int(scores.argmax())
+                    matches.setdefault(anchors[best][0], []).append((it, best, float(scores[best])))
+                    continue
+            # Keep unmatched faces separate: a similarity chain cannot join two saved folders.
+            face_records.extend((it, vec) for vec in cached)
 
         if dirty:
             with self.lock:
                 self._save_cache_locked()
 
         n = len(face_records)
-        if n == 0:
-            return {
-                "mode": "arcface",
-                "indexed_count": len(seen_keys),
-                "face_count": 0,
-                "no_face_count": no_face_count,
-                "cluster_count": 0,
-                "clusters": [],
-            }
-
-        mat = np.stack([v for _it, v in face_records], axis=0).astype(np.float32)
         parent = list(range(n))
 
         def find(x: int) -> int:
@@ -298,6 +312,7 @@ class LocalArcFaceEngine:
                 parent[rb] = ra
 
         if n >= 2:
+            mat = np.stack([v for _it, v in face_records]).astype(np.float32)
             sims = mat @ mat.T
             rows, cols = np.where(sims >= threshold)
             for r, c in zip(rows.tolist(), cols.tolist()):
@@ -309,6 +324,29 @@ class LocalArcFaceEngine:
             raw_groups.setdefault(find(idx), []).append(idx)
 
         clusters: list[dict[str, Any]] = []
+
+        def preview(it: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": it["id"], "media_key": it["media_key"], "filename": it["filename"],
+                "media_type": it.get("media_type", "image"),
+                "is_video_file": bool(it.get("is_video_file", False)),
+                "has_thumb": bool(it.get("thumb_path")), "total_size": it.get("total_size", 0),
+            }
+
+        for folder, group in matches.items():
+            _, best, _ = max(group, key=lambda match: match[2])
+            clusters.append({
+                "cluster_id": f"existing_{len(clusters)}",
+                "existing_folder": folder,
+                "suggested_name": folder,
+                "ai_sub_label": "匹配已有子分类，仅加入新图",
+                "reference_item": preview(anchors[best][1]),
+                "count": len(group),
+                "total_bytes": sum(it.get("total_size", 0) for it, _, _ in group),
+                "item_ids": [it["id"] for it, _, _ in group],
+                "preview_items": [preview(it) for it, _, _ in group],
+            })
+
         ordered = sorted(raw_groups.values(), key=len, reverse=True)
         for ci, idxs in enumerate(ordered, start=1):
             # Deduplicate items within same person cluster
@@ -329,24 +367,15 @@ class LocalArcFaceEngine:
                 "count": len(uniq_items),
                 "total_bytes": total_bytes,
                 "item_ids": [x["id"] for x in uniq_items],
-                "preview_items": [
-                    {
-                        "id": x["id"],
-                        "media_key": x["media_key"],
-                        "filename": x["filename"],
-                        "media_type": x.get("media_type", "image"),
-                        "is_video_file": bool(x.get("is_video_file", False)),
-                        "has_thumb": bool(x.get("thumb_path")),
-                        "total_size": x.get("total_size", 0),
-                    }
-                    for x in uniq_items[:6]
-                ],
+                "preview_items": [preview(it) for it in uniq_items[:6]],
             })
 
         return {
             "mode": "arcface",
             "indexed_count": len(seen_keys),
-            "face_count": n,
+            "face_count": face_count,
+            "reference_count": len(anchors),
+            "matched_count": sum(len(group) for group in matches.values()),
             "no_face_count": no_face_count,
             "cluster_count": len(clusters),
             "clusters": clusters,

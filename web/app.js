@@ -554,7 +554,7 @@ function renderFavFolderBar() {
         <button class="fav-chip ${current && !state.favDirect ? "active" : ""}" data-fav-folder="${key}">全部 (${parent.count})</button>
         <button class="fav-chip ${current && state.favDirect ? "active" : ""}" data-fav-folder="${key}" data-direct="1">未细分 (${parent.direct_count})</button>
         ${children.map(chip).join("")}` : ""}
-      ${current ? `<button class="fav-chip fav-cluster" id="btnFavSubClusters" title="仅对本层未细分的图片按人脸或风格聚类">ArcFace 继续细分</button>` : ""}
+      ${current ? `<button class="fav-chip fav-cluster" id="btnFavSubClusters" title="用已有子分类比对本层新图，原图保持原位">ArcFace 继续细分</button>` : ""}
     </div>`);
   }
   bar.innerHTML = chips.join("");
@@ -714,10 +714,18 @@ async function loadFavSubClusters() {
       res = await apiGet(`/api/favorites/ai-subclusters?${qs.toString()}`);
     }
     if (request !== clusterRequest) return;
+    const targets = isAiCtx ? [] : state.favFolders.filter(f => f.parent === parent);
+    const compare = targets.length && res.mode === "arcface" && res.reference_count !== undefined;
+    let matchHint = "";
+    if (compare) {
+      matchHint = `参考已有分类的 ${res.reference_count} 张单人照，建议归入 ${res.matched_count} 张新图。原图保持原位。`;
+    } else if (targets.length && res.mode === "arcface") {
+      matchHint = "旧服务仅支持新建子分类。重启服务并刷新后可匹配已有分类。";
+    }
     if (!res.clusters || !res.clusters.length) {
       $("favClusterSummary").textContent =
         mode === "arcface"
-          ? `已扫描 ${res.indexed_count || 0} 张图片，未检测到可聚类的清晰人脸（可切换「CLIP 相似风格」模式）。`
+          ? `${matchHint}已扫描 ${res.indexed_count || 0} 张图片，暂无可聚类的人脸（可切换「CLIP 相似风格」模式）。`
           : "当前范围暂无可聚类的已建库图片。";
       list.innerHTML = `<div class="empty-hint">暂无子聚类结果</div>`;
       return;
@@ -725,10 +733,21 @@ async function loadFavSubClusters() {
     const modeTag = res.mode === "arcface" ? `ArcFace 检出 ${res.face_count} 张人脸` : `CLIP 向量分析 ${res.indexed_count} 张`;
     const capHint = res.capped ? `（共命中 ${res.total_candidates} 张，按当前排序优先分析前 ${res.analyzed_limit} 张）` : "";
     $("favClusterSummary").innerHTML =
-      `${modeTag} → 聚出 <strong>${res.cluster_count}</strong> 个子组${capHint}`;
+      `${modeTag} → 聚出 <strong>${res.cluster_count}</strong> 个子组${capHint}${matchHint ? "<br>" + matchHint : ""}`;
 
     list.innerHTML = res.clusters
       .map((cl) => {
+        const reference = cl.reference_item
+          ? `<div class="session-thumb-item face-reference" title="已有分类的参考图，不会移动">
+               ${renderThumbMedia(cl.reference_item)}<span>原组参考</span>
+             </div>` : "";
+        const targetSelect = compare
+          ? `<select class="select" data-fcl-target aria-label="选择目标子分类">
+              <option value="">新建子分类</option>
+              ${targets.map(f => `<option value="${escapeHtml(f.name)}" ${f.name === cl.existing_folder ? "selected" : ""}>
+                ${escapeHtml(f.name.slice(parent.length + 3))} (${f.count})
+              </option>`).join("")}
+            </select>` : "";
         const thumbs = cl.preview_items
           .map(
             (p) => `
@@ -746,11 +765,12 @@ async function loadFavSubClusters() {
               </div>
               <div class="session-actions">
                 <button class="btn btn-sm btn-secondary" data-fcl-select="${escapeHtml(cl.cluster_id)}">勾选本组</button>
-                <button class="btn btn-sm btn-primary" data-fcl-save="${escapeHtml(cl.cluster_id)}">${isAiCtx ? "存为独立收藏夹" : "存为子分类"}</button>
+                ${targetSelect}
+                <button class="btn btn-sm btn-primary" data-fcl-save="${escapeHtml(cl.cluster_id)}">${isAiCtx ? "存为独立收藏夹" : cl.existing_folder ? "加入已有分类" : "存为子分类"}</button>
                 ${isAiCtx ? `<button class="btn btn-sm btn-danger-soft" data-fcl-recycle="${escapeHtml(cl.cluster_id)}">移入回收站</button>` : ""}
               </div>
             </div>
-            <div class="session-thumbs">${thumbs}</div>
+            <div class="session-thumbs ${reference ? "face-matches" : ""}">${reference}${thumbs}</div>
           </div>
         `;
       })
@@ -769,6 +789,10 @@ async function loadFavSubClusters() {
       });
     });
     list.querySelectorAll("[data-fcl-save]").forEach((btn) => {
+      const target = btn.parentElement.querySelector("[data-fcl-target]");
+      if (target) target.onchange = () => {
+        btn.textContent = target.value ? "加入已有分类" : "存为子分类";
+      };
       btn.addEventListener("click", async () => {
         const cl = cMap.get(btn.dataset.fclSave);
         if (!cl) return;
@@ -777,16 +801,23 @@ async function loadFavSubClusters() {
           if (name?.trim()) await toggleFavorite(cl.item_ids, true, name.trim());
           return;
         }
-        let suggestion = cl.suggested_name;
-        let n = 2;
-        while (state.favFolders.some(f => f.name === `${parent} / ${suggestion}`)) {
-          suggestion = `${cl.suggested_name} (${n++})`;
+        const existing = target?.value || "";
+        let name = "";
+        if (!existing) {
+          const base = cl.existing_folder ? "新人物" : cl.suggested_name;
+          let suggestion = base;
+          let n = 2;
+          while (state.favFolders.some(f => f.name === `${parent} / ${suggestion}`)) {
+            suggestion = `${base} (${n++})`;
+          }
+          name = window.prompt(`在「${parent}」下新建子分类，输入子分类名称：`, suggestion)?.trim();
+          if (!name) return;
         }
-        const name = window.prompt(`在「${parent}」下新建子分类，输入子分类名称：`, suggestion)?.trim();
-        if (!name) return;
         btn.disabled = true;
         try {
-          const saved = await apiPost("/api/favorites/subfolder", { parent, name, item_ids: cl.item_ids });
+          const saved = await apiPost("/api/favorites/subfolder", {
+            parent, name, existing_folder: existing, item_ids: cl.item_ids,
+          });
           updateFavoriteBadge(saved.favorite_count, saved.fav_folders);
           $("favClusterModal").classList.add("hidden");
           state.page = 1;
