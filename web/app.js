@@ -55,6 +55,8 @@ const state = {
   recSeed: 0,
   recPage: 1,
   recItems: [],
+  recReserveQueue: [],
+  recReservePage: 1,
   simPage: 1,
   simThreshold: "0.95",
   simSort: "save_desc",
@@ -1603,7 +1605,11 @@ async function performDelete(ids, permanent) {
         .filter((g) => g.members.length >= 2);
       renderSimilarGroupCards();
     } else if (state.sidebarMode === "discover") {
-      await loadDiscoverFeed();
+      // Replace deleted cards in-place from reserve queue without reflowing the grid
+      ids.forEach((id) => {
+        const card = $("recMasonryGrid").querySelector(`.pin-card[data-pin-id="${CSS.escape(id)}"]`);
+        if (card) replacePinCardInPlace(card, id);
+      });
     } else if (state.sidebarMode === "session") {
       await loadSessions();
     } else {
@@ -1851,6 +1857,143 @@ function renderSimilarGroupCards() {
   });
 }
 
+async function refillRecReserveQueue() {
+  try {
+    state.recReservePage += 1;
+    const qs = new URLSearchParams({
+      fav_folder: state.recFavFolder,
+      min_kb: state.recMinKb,
+      seed: String(state.recSeed),
+      hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
+      page: String(state.recReservePage),
+      page_size: "48",
+    });
+    const data = await apiGet(`/api/ai/recommend?${qs.toString()}`);
+    const existingIds = new Set([
+      ...state.recItems.map((x) => x.id),
+      ...state.recReserveQueue.map((x) => x.id),
+    ]);
+    const fresh = (data.items || []).filter((x) => !existingIds.has(x.id));
+    state.recReserveQueue.push(...fresh);
+  } catch {
+    // ignore background refill error
+  }
+}
+
+function buildPinCardInnerHtml(it) {
+  const keyParam = it.media_key ? `&k=${encodeURIComponent(it.media_key)}` : "";
+  const mediaHtml = it.is_video_file
+    ? `<video src="/api/media?id=${encodeURIComponent(it.id)}${keyParam}&variant=ori" preload="auto" muted playsinline onloadedmetadata="if(this.duration>0.1)this.currentTime=0.1" onseeked="this.pause()"></video>`
+    : `<img src="/api/media?id=${encodeURIComponent(it.id)}${keyParam}&variant=ori" alt="${escapeHtml(it.filename)}" loading="lazy" />`;
+  return `
+    <div class="pin-media" data-pin-preview="${escapeHtml(it.id)}">
+      <span class="pin-match-badge">匹配 ${it.rec_score}%</span>
+      ${mediaHtml}
+    </div>
+    <div class="pin-foot">
+      <span class="pin-meta">${formatBytes(it.total_size)} · ${escapeHtml(it.month || "")}</span>
+      <div class="pin-actions">
+        <button type="button" class="pin-btn pin-btn-like" data-pin-like="${escapeHtml(it.id)}" title="收藏到「${escapeHtml(state.targetFavFolder)}」">★</button>
+        <button type="button" class="pin-btn pin-btn-dislike" data-pin-dismiss="${escapeHtml(it.id)}" title="中立跳过（仅隐藏此图，不影响品味权重）">⏭</button>
+        <button type="button" class="pin-btn pin-btn-dislike" data-pin-dislike="${escapeHtml(it.id)}" title="不喜欢（隐藏并减少此类画风推荐）">👎</button>
+        <button type="button" class="pin-btn pin-btn-trash" data-pin-trash="${escapeHtml(it.id)}" title="移入内置回收站">♻</button>
+      </div>
+    </div>
+  `;
+}
+
+function replacePinCardInPlace(cardEl, oldId) {
+  if (!cardEl) return;
+  const nextItem = state.recReserveQueue.shift();
+  if (state.recReserveQueue.length < 10) {
+    refillRecReserveQueue();
+  }
+  const idx = state.recItems.findIndex((x) => x.id === oldId);
+  if (!nextItem) {
+    if (idx >= 0) state.recItems.splice(idx, 1);
+    cardEl.classList.add("dismissing");
+    setTimeout(() => cardEl.remove(), 200);
+    return;
+  }
+  if (idx >= 0) state.recItems[idx] = nextItem;
+  else state.recItems.push(nextItem);
+
+  cardEl.classList.add("dismissing");
+  setTimeout(() => {
+    cardEl.dataset.pinId = nextItem.id;
+    cardEl.innerHTML = buildPinCardInnerHtml(nextItem);
+    bindPinCardEvents(cardEl, nextItem);
+    cardEl.classList.remove("dismissing");
+  }, 160);
+}
+
+function bindPinCardEvents(cardEl, item) {
+  const box = cardEl.querySelector("[data-pin-preview]");
+  if (box) {
+    box.addEventListener("click", () => {
+      clearTimeout(state.hoverTimer);
+      closeHoverLightbox();
+      openPreview(item, state.recItems);
+    });
+    box.addEventListener("mouseenter", () => {
+      if (state.hoverPreviewSec <= 0) return;
+      clearTimeout(state.hoverTimer);
+      state.hoverTimer = setTimeout(() => {
+        if (!$("previewModal").classList.contains("hidden")) return;
+        openHoverLightbox(item, box, cardEl);
+      }, Math.round(state.hoverPreviewSec * 1000));
+    });
+    box.addEventListener("mouseleave", (e) => {
+      clearTimeout(state.hoverTimer);
+      const overlay = $("hoverOriginOverlay");
+      if (overlay && !overlay.classList.contains("hidden") && overlay.contains(e.relatedTarget)) return;
+      closeHoverLightbox();
+    });
+  }
+
+  const likeBtn = cardEl.querySelector("[data-pin-like]");
+  if (likeBtn) {
+    likeBtn.addEventListener("click", async () => {
+      const folder = state.recFavFolder !== "all" ? state.recFavFolder : state.targetFavFolder;
+      await toggleFavorite([item.id], true, folder);
+      replacePinCardInPlace(cardEl, item.id);
+    });
+  }
+
+  const dismissBtn = cardEl.querySelector("[data-pin-dismiss]");
+  if (dismissBtn) {
+    dismissBtn.addEventListener("click", async () => {
+      try {
+        await apiPost("/api/dismiss", { item_ids: [item.id], dismiss: true });
+        replacePinCardInPlace(cardEl, item.id);
+        showToast("⏭ 已中立跳过并替补新图");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
+  const dislikeBtn = cardEl.querySelector("[data-pin-dislike]");
+  if (dislikeBtn) {
+    dislikeBtn.addEventListener("click", async () => {
+      try {
+        await apiPost("/api/dislike", { item_ids: [item.id], dislike: true });
+        replacePinCardInPlace(cardEl, item.id);
+        showToast("👎 已标记不喜欢并替补新图");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
+  const trashBtn = cardEl.querySelector("[data-pin-trash]");
+  if (trashBtn) {
+    trashBtn.addEventListener("click", async () => {
+      await performDelete([item.id], false);
+    });
+  }
+}
+
 async function loadDiscoverFeed(append = false) {
   const qs = new URLSearchParams({
     fav_folder: state.recFavFolder,
@@ -1858,15 +2001,22 @@ async function loadDiscoverFeed(append = false) {
     seed: String(state.recSeed),
     hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
     page: String(state.recPage),
-    page_size: "48",
+    page_size: "64",
   });
   const grid = $("recMasonryGrid");
   if (!append) {
     $("recMetaInfo").textContent = "正在根据你的收藏与不喜欢向量实时匹配...";
+    state.recReserveQueue = [];
+    state.recReservePage = state.recPage;
   }
   try {
     const data = await apiGet(`/api/ai/recommend?${qs.toString()}`);
-    const incoming = data.items || [];
+    const fetched = data.items || [];
+    // Show 48 on screen and stash 16 into reserve queue for seamless in-place replacements
+    const incoming = append ? fetched : fetched.slice(0, 48);
+    if (!append) {
+      state.recReserveQueue = fetched.slice(48);
+    }
     state.recItems = append ? [...state.recItems, ...incoming] : incoming;
     if (data.total === 0) {
       $("recMetaInfo").textContent = "暂无可推荐内容（请先在「AI 聚拢」完成至少部分图片建库）";
@@ -1879,111 +2029,19 @@ async function loadDiscoverFeed(append = false) {
       ? `冷启动美学推荐（共 ${data.total} 张）· 多点几张 ★ 收藏，推荐会立刻变懂你！`
       : `基于 ${data.seed_count} 张收藏 + ${data.dislike_count} 张不喜欢 · 匹配到 ${data.total} 张相似风格`;
 
-    grid.innerHTML = state.recItems
-      .map((it) => {
-        const keyParam = it.media_key ? `&k=${encodeURIComponent(it.media_key)}` : "";
-        const mediaHtml = it.is_video_file
-          ? `<video src="/api/media?id=${encodeURIComponent(it.id)}${keyParam}&variant=ori" preload="auto" muted playsinline onloadedmetadata="if(this.duration>0.1)this.currentTime=0.1" onseeked="this.pause()"></video>`
-          : `<img src="/api/media?id=${encodeURIComponent(it.id)}${keyParam}&variant=ori" alt="${escapeHtml(it.filename)}" loading="lazy" />`;
-        return `
-          <div class="pin-card" data-pin-id="${escapeHtml(it.id)}">
-            <div class="pin-media" data-pin-preview="${escapeHtml(it.id)}">
-              <span class="pin-match-badge">匹配 ${it.rec_score}%</span>
-              ${mediaHtml}
-            </div>
-            <div class="pin-foot">
-              <span class="pin-meta">${formatBytes(it.total_size)} · ${escapeHtml(it.month || "")}</span>
-              <div class="pin-actions">
-                <button type="button" class="pin-btn pin-btn-like" data-pin-like="${escapeHtml(it.id)}" title="收藏到「${escapeHtml(state.targetFavFolder)}」">★</button>
-                <button type="button" class="pin-btn pin-btn-dislike" data-pin-dismiss="${escapeHtml(it.id)}" title="中立跳过（仅隐藏此图，不影响品味权重）">⏭</button>
-                <button type="button" class="pin-btn pin-btn-dislike" data-pin-dislike="${escapeHtml(it.id)}" title="不喜欢（隐藏并减少此类画风推荐）">👎</button>
-                <button type="button" class="pin-btn pin-btn-trash" data-pin-trash="${escapeHtml(it.id)}" title="移入内置回收站">♻</button>
-              </div>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    grid.querySelectorAll("[data-pin-preview]").forEach((box) => {
-      const item = state.recItems.find((x) => x.id === box.dataset.pinPreview);
-      if (!item) return;
-      box.addEventListener("click", () => {
-        clearTimeout(state.hoverTimer);
-        closeHoverLightbox();
-        openPreview(item, state.recItems);
-      });
-      box.addEventListener("mouseenter", () => {
-        if (state.hoverPreviewSec <= 0) return;
-        clearTimeout(state.hoverTimer);
-        state.hoverTimer = setTimeout(() => {
-          if (!$("previewModal").classList.contains("hidden")) return;
-          openHoverLightbox(item, box, box.closest(".pin-card"));
-        }, Math.round(state.hoverPreviewSec * 1000));
-      });
-      box.addEventListener("mouseleave", (e) => {
-        clearTimeout(state.hoverTimer);
-        const overlay = $("hoverOriginOverlay");
-        if (overlay && !overlay.classList.contains("hidden") && overlay.contains(e.relatedTarget)) return;
-        closeHoverLightbox();
-      });
+    if (!append) {
+      grid.innerHTML = "";
+    }
+    incoming.forEach((it) => {
+      const card = document.createElement("div");
+      card.className = "pin-card";
+      card.dataset.pinId = it.id;
+      card.innerHTML = buildPinCardInnerHtml(it);
+      bindPinCardEvents(card, it);
+      grid.appendChild(card);
     });
 
-    grid.querySelectorAll("[data-pin-like]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.dataset.pinLike;
-        const card = btn.closest(".pin-card");
-        const folder = state.recFavFolder !== "all" ? state.recFavFolder : state.targetFavFolder;
-        await toggleFavorite([id], true, folder);
-        if (card) {
-          card.classList.add("dismissing");
-          setTimeout(() => card.remove(), 220);
-        }
-      });
-    });
-
-    grid.querySelectorAll("[data-pin-dismiss]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.dataset.pinDismiss;
-        const card = btn.closest(".pin-card");
-        try {
-          await apiPost("/api/dismiss", { item_ids: [id], dismiss: true });
-          if (card) {
-            card.classList.add("dismissing");
-            setTimeout(() => card.remove(), 220);
-          }
-          showToast("⏭ 已中立跳过此图（不影响推荐品味权重）");
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    });
-
-    grid.querySelectorAll("[data-pin-dislike]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.dataset.pinDislike;
-        const card = btn.closest(".pin-card");
-        try {
-          await apiPost("/api/dislike", { item_ids: [id], dislike: true });
-          if (card) {
-            card.classList.add("dismissing");
-            setTimeout(() => card.remove(), 220);
-          }
-          showToast("👎 已标记不喜欢，下次刷新将减少此类画风推荐");
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    });
-
-    grid.querySelectorAll("[data-pin-trash]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.dataset.pinTrash;
-        await performDelete([id], false);
-      });
-    });
-
-    renderPagination(data.total, data.page, data.page_size, append);
+    renderPagination(data.total, data.page, 48, append);
   } catch (err) {
     $("recMetaInfo").textContent = `加载推荐失败：${err.message}`;
   }
