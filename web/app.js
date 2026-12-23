@@ -1526,7 +1526,24 @@ async function performDelete(ids, permanent) {
     if (state.sidebarMode === "ai") {
       await refreshAiStatus(true);
     } else if (state.sidebarMode === "similar") {
-      await loadSimilarGroups();
+      // Remove deleted items in-place without triggering a full similar-image rescan
+      const delSet = new Set(ids);
+      state.simRedundantIds = state.simRedundantIds.filter((x) => !delSet.has(x));
+      state.simGroups = state.simGroups
+        .map((g) => {
+          const leftMembers = g.members.filter((m) => !delSet.has(m.id));
+          const leftRemove = g.remove_ids.filter((id) => !delSet.has(id));
+          const leftSave = leftMembers.filter((m) => !m.is_keep).reduce((a, b) => a + (b.total_size || 0), 0);
+          return {
+            ...g,
+            members: leftMembers,
+            count: leftMembers.length,
+            remove_ids: leftRemove,
+            save_bytes: leftSave,
+          };
+        })
+        .filter((g) => g.members.length >= 2);
+      renderSimilarGroupCards();
     } else if (state.sidebarMode === "discover") {
       await loadDiscoverFeed();
     } else if (state.sidebarMode === "session") {
