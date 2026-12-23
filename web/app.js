@@ -40,6 +40,8 @@ const state = {
   aiExpandAll: false,
   hideVideoThumbs: false,
   autoIncrementalAi: true,
+  hoverPreviewSec: 1.2,
+  hoverTimer: null,
   incrementalTimer: null,
   expandedAiParents: new Set(["beauty"]),
 };
@@ -159,6 +161,9 @@ function applySavedPrefsToForm(prefs) {
   if (typeof prefs.auto_incremental_ai === "boolean") {
     state.autoIncrementalAi = prefs.auto_incremental_ai;
   }
+  if (typeof prefs.hover_preview_sec === "number" && prefs.hover_preview_sec >= 0) {
+    state.hoverPreviewSec = prefs.hover_preview_sec;
+  }
   if (prefs.ai_sort) {
     state.aiSort = prefs.ai_sort;
     $("aiSort").value = prefs.ai_sort;
@@ -180,6 +185,7 @@ function syncSettingsUI() {
   $("setAiExpandAll").checked = state.aiExpandAll;
   $("setHideVideoThumbs").checked = state.hideVideoThumbs;
   $("setAutoIncrementalAi").checked = state.autoIncrementalAi;
+  $("setHoverPreviewSec").value = String(state.hoverPreviewSec);
   $("filterHideVideoThumbs").checked = state.hideVideoThumbs;
   $("aiHideVideoThumbs").checked = state.hideVideoThumbs;
 
@@ -784,7 +790,12 @@ function renderMediaGrid() {
             <label class="media-check" onclick="event.stopPropagation()">
               <input type="checkbox" class="item-chk" data-id="${escapeHtml(it.id)}" ${checked ? "checked" : ""} />
             </label>
+            <span class="media-edge-hint">${checked ? "点击取消标记" : "点击边缘标记"}</span>
             <button type="button" class="media-fav-btn ${it.is_favorite ? "active" : ""}" data-fav-id="${escapeHtml(it.id)}" data-fav-state="${it.is_favorite ? "1" : "0"}" title="${it.is_favorite ? "取消收藏" : "加入收藏（防误删）"}">${it.is_favorite ? "★" : "☆"}</button>
+            <div class="media-quick-actions" onclick="event.stopPropagation()">
+              <button type="button" class="quick-act-btn quick-act-recycle" data-quick-recycle="${escapeHtml(it.id)}" title="移入回收站">♻</button>
+              <button type="button" class="quick-act-btn quick-act-delete" data-quick-delete="${escapeHtml(it.id)}" title="彻底删除">✕</button>
+            </div>
             <span class="${typeTagClass}">${typeLabel}${dupBadge}</span>
             <span class="media-size-tag">${formatBytes(it.total_size)}</span>
             ${renderThumbMedia(it)}
@@ -823,12 +834,103 @@ function renderMediaGrid() {
     });
   });
 
+  grid.querySelectorAll("[data-quick-recycle]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      closeHoverLightbox();
+      await performDelete([btn.dataset.quickRecycle], false);
+    });
+  });
+
+  grid.querySelectorAll("[data-quick-delete]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      closeHoverLightbox();
+      await performDelete([btn.dataset.quickDelete], true);
+    });
+  });
+
+  const isPointerOnEdge = (el, evt) => {
+    const rect = el.getBoundingClientRect();
+    const x = evt.clientX - rect.left;
+    const y = evt.clientY - rect.top;
+    const mx = Math.max(18, rect.width * 0.18);
+    const my = Math.max(16, rect.height * 0.18);
+    return x <= mx || x >= rect.width - mx || y <= my || y >= rect.height - my;
+  };
+
   grid.querySelectorAll("[data-preview]").forEach((box) => {
-    box.addEventListener("click", () => {
-      const item = state.currentItems.find((x) => x.id === box.dataset.preview);
+    const card = box.closest(".media-card");
+    const item = state.currentItems.find((x) => x.id === box.dataset.preview);
+
+    box.addEventListener("mousemove", (e) => {
+      const onEdge = isPointerOnEdge(box, e);
+      card.classList.toggle("edge-hover", onEdge);
+    });
+
+    box.addEventListener("mouseenter", () => {
+      if (!item || state.hoverPreviewSec <= 0) return;
+      clearTimeout(state.hoverTimer);
+      state.hoverTimer = setTimeout(() => {
+        if (!$("previewModal").classList.contains("hidden")) return;
+        openHoverLightbox(item);
+      }, Math.round(state.hoverPreviewSec * 1000));
+    });
+
+    box.addEventListener("mouseleave", () => {
+      card.classList.remove("edge-hover");
+      clearTimeout(state.hoverTimer);
+      state.hoverTimer = null;
+      closeHoverLightbox();
+    });
+
+    box.addEventListener("click", (e) => {
+      clearTimeout(state.hoverTimer);
+      closeHoverLightbox();
+      if (isPointerOnEdge(box, e)) {
+        const id = box.dataset.preview;
+        const chk = card.querySelector(".item-chk");
+        if (state.selectedIds.has(id)) {
+          state.selectedIds.delete(id);
+          if (chk) chk.checked = false;
+          card.classList.remove("selected");
+        } else {
+          state.selectedIds.add(id);
+          if (chk) chk.checked = true;
+          card.classList.add("selected");
+        }
+        const hint = card.querySelector(".media-edge-hint");
+        if (hint) hint.textContent = state.selectedIds.has(id) ? "点击取消标记" : "点击边缘标记";
+        updateActionBar();
+        return;
+      }
       if (item) openPreview(item);
     });
   });
+}
+
+function openHoverLightbox(item) {
+  const box = $("hoverLightbox");
+  const stage = $("hoverLightboxStage");
+  const keyParam = item.media_key ? `&k=${encodeURIComponent(item.media_key)}` : "";
+  const mediaUrl = `/api/media?id=${encodeURIComponent(item.id)}${keyParam}&variant=ori`;
+  if (item.is_video_file) {
+    stage.innerHTML = `<video src="${mediaUrl}" autoplay muted loop playsinline></video>`;
+  } else {
+    stage.innerHTML = `<img src="${mediaUrl}" alt="${escapeHtml(item.filename)}" />`;
+  }
+  $("hoverLightboxBar").innerHTML = `
+    <span>${escapeHtml(item.filename)}</span>
+    <span>${formatBytes(item.total_size)} · ${escapeHtml(item.month || "")}${item.ai_score !== undefined ? ` · AI ${item.ai_score}%` : ""}</span>
+  `;
+  box.classList.remove("hidden");
+}
+
+function closeHoverLightbox() {
+  const box = $("hoverLightbox");
+  if (!box || box.classList.contains("hidden")) return;
+  $("hoverLightboxStage").innerHTML = "";
+  box.classList.add("hidden");
 }
 
 function renderPagination(total, page, pageSize) {
@@ -901,6 +1003,7 @@ function openPreview(item) {
       <button class="btn ${item.is_favorite ? "btn-warning" : "btn-secondary"}" id="btnPreviewFav">${item.is_favorite ? "★ 已收藏（点击取消）" : "☆ 加入收藏（防误删）"}</button>
       <button class="btn btn-secondary" id="btnPreviewReveal">在资源管理器中定位</button>
       <button class="btn btn-danger-soft" id="btnPreviewDelete">移入回收站</button>
+      <button class="btn btn-danger" id="btnPreviewPermanent">彻底删除</button>
     </div>
   `;
 
@@ -920,6 +1023,10 @@ function openPreview(item) {
   };
   $("btnPreviewDelete").onclick = async () => {
     await performDelete([item.id], false);
+    $("previewModal").classList.add("hidden");
+  };
+  $("btnPreviewPermanent").onclick = async () => {
+    await performDelete([item.id], true);
     $("previewModal").classList.add("hidden");
   };
 
@@ -1665,6 +1772,7 @@ function bindEvents() {
     state.aiExpandAll = $("setAiExpandAll").checked;
     state.hideVideoThumbs = $("setHideVideoThumbs").checked;
     state.autoIncrementalAi = $("setAutoIncrementalAi").checked;
+    state.hoverPreviewSec = Number($("setHoverPreviewSec").value) || 0;
     savePrefs({
       skip_recycle_confirm: state.skipRecycleConfirm,
       skip_favorites_on_delete: state.skipFavoritesOnDelete,
@@ -1674,6 +1782,7 @@ function bindEvents() {
       ai_expand_all: state.aiExpandAll,
       hide_video_thumbs: state.hideVideoThumbs,
       auto_incremental_ai: state.autoIncrementalAi,
+      hover_preview_sec: state.hoverPreviewSec,
     });
     syncSettingsUI();
     setupIncrementalWatcher();
@@ -1697,6 +1806,7 @@ function bindEvents() {
     state.aiExpandAll = false;
     state.hideVideoThumbs = false;
     state.autoIncrementalAi = true;
+    state.hoverPreviewSec = 1.2;
     setupIncrementalWatcher();
     $("chkIncludeThumbs").checked = true;
     syncSettingsUI();
