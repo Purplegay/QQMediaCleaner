@@ -33,6 +33,11 @@ const state = {
   aiStatus: null,
   aiPollTimer: null,
   featurePollTimer: null,
+  skipRecycleConfirm: false,
+  skipFavoritesOnDelete: true,
+  gridDensity: "normal",
+  aiExpandAll: false,
+  expandedAiParents: new Set(["beauty"]),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -126,6 +131,40 @@ function applySavedPrefsToForm(prefs) {
   if (prefs.dedup_strategy) {
     $("dedupStrategy").value = prefs.dedup_strategy;
   }
+  if (typeof prefs.skip_recycle_confirm === "boolean") {
+    state.skipRecycleConfirm = prefs.skip_recycle_confirm;
+  }
+  if (typeof prefs.skip_favorites_on_delete === "boolean") {
+    state.skipFavoritesOnDelete = prefs.skip_favorites_on_delete;
+  }
+  if (typeof prefs.include_thumbs_delete === "boolean") {
+    $("chkIncludeThumbs").checked = prefs.include_thumbs_delete;
+  }
+  if (prefs.grid_density) {
+    state.gridDensity = prefs.grid_density;
+  }
+  if (typeof prefs.page_size === "number" && prefs.page_size >= 10) {
+    state.pageSize = prefs.page_size;
+  }
+  if (typeof prefs.ai_expand_all === "boolean") {
+    state.aiExpandAll = prefs.ai_expand_all;
+  }
+  syncSettingsUI();
+}
+
+function syncSettingsUI() {
+  $("chkSkipRecycleConfirm").checked = state.skipRecycleConfirm;
+  $("setSkipRecycleConfirm").checked = state.skipRecycleConfirm;
+  $("setSkipFavorites").checked = state.skipFavoritesOnDelete;
+  $("setIncludeThumbs").checked = $("chkIncludeThumbs").checked;
+  $("setGridDensity").value = state.gridDensity;
+  $("setPageSize").value = String(state.pageSize);
+  $("setAiExpandAll").checked = state.aiExpandAll;
+
+  const grid = $("mediaGrid");
+  grid.classList.remove("density-compact", "density-large");
+  if (state.gridDensity === "compact") grid.classList.add("density-compact");
+  else if (state.gridDensity === "large") grid.classList.add("density-large");
 }
 
 async function init() {
@@ -794,17 +833,21 @@ async function toggleFavorite(itemIds, favorite) {
 
 async function performDelete(ids, permanent) {
   if (!ids.length) return;
-  const actionText = permanent
-    ? `确定要【彻底删除】选中的 ${ids.length} 项吗？此操作不可恢复！（已收藏文件会自动跳过保护）`
-    : `确定要将选中的 ${ids.length} 项移入 Windows 回收站吗？（已收藏文件会自动跳过保护）`;
-  if (!window.confirm(actionText)) return;
+  const needConfirm = permanent || !state.skipRecycleConfirm;
+  if (needConfirm) {
+    const favHint = state.skipFavoritesOnDelete ? "（已收藏文件会自动跳过保护）" : "";
+    const actionText = permanent
+      ? `确定要【彻底删除】选中的 ${ids.length} 项吗？此操作不可恢复！${favHint}`
+      : `确定要将选中的 ${ids.length} 项移入 Windows 回收站吗？${favHint}`;
+    if (!window.confirm(actionText)) return;
+  }
 
   try {
     const res = await apiPost("/api/delete", {
       item_ids: ids,
       include_thumbs: $("chkIncludeThumbs").checked,
       permanent,
-      skip_favorites: true,
+      skip_favorites: state.skipFavoritesOnDelete,
     });
     ids.forEach((id) => state.selectedIds.delete(id));
     applySummary(res.state);
@@ -962,22 +1005,31 @@ function renderAiSidebar(container) {
         };
         const [ico, bg] = iconMap[p.id] || ["AI", "#334155"];
         const subs = childrenByParent.get(p.id) || [];
-        const subHtml = subs.length
-          ? `<div class="ai-sub-branches">${subs
-              .map(
-                (c) => `
-              <button type="button" class="ai-sub-chip ${!state.aiCustomQuery && state.aiPreset === c.id ? "active" : ""}" data-ai-preset="${escapeHtml(c.id)}" title="${escapeHtml(c.label)} · ${formatBytes(c.total_bytes || 0)}">
+        const isExpanded =
+          state.aiExpandAll ||
+          state.expandedAiParents.has(p.id) ||
+          state.aiPreset === p.id ||
+          subs.some((c) => c.id === state.aiPreset);
+        const subHtml =
+          subs.length && isExpanded
+            ? `<div class="ai-sub-branches">${subs
+                .map(
+                  (c) => `
+              <button type="button" class="ai-sub-chip ${!state.aiCustomQuery && state.aiPreset === c.id ? "active" : ""}" data-ai-preset="${escapeHtml(c.id)}" data-ai-parent="${escapeHtml(p.id)}" title="${escapeHtml(c.label)} · ${formatBytes(c.total_bytes || 0)}">
                 <span>${escapeHtml(c.label)}</span>
                 <span class="sub-cnt">${c.count || 0}</span>
               </button>`
-              )
-              .join("")}</div>`
-          : "";
+                )
+                .join("")}</div>`
+            : "";
         return `
-      <div class="group-item ${!state.aiCustomQuery && state.aiPreset === p.id ? "active" : ""}" data-ai-preset="${escapeHtml(p.id)}">
+      <div class="group-item ${!state.aiCustomQuery && state.aiPreset === p.id ? "active" : ""}" data-ai-preset="${escapeHtml(p.id)}" data-ai-top="1">
         <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:${bg};font-weight:700;">${ico}</div>
         <div class="group-info">
-          <div class="group-name-row"><span class="group-name">${escapeHtml(p.label)}</span></div>
+          <div class="group-name-row">
+            <span class="group-name">${escapeHtml(p.label)}</span>
+            ${subs.length ? `<span class="badge badge-unassigned">${isExpanded ? "▾" : "▸"} ${subs.length}</span>` : ""}
+          </div>
           <div class="group-sub">阈值 ≥${Math.round(state.aiThreshold * 100)}% 实时聚拢</div>
           <div class="group-bar-wrap"><div class="group-bar-fill" style="width:${barPct}%"></div></div>
         </div>
@@ -1015,7 +1067,17 @@ function renderAiSidebar(container) {
 
   container.querySelectorAll("[data-ai-preset]").forEach((el) => {
     el.addEventListener("click", () => {
-      state.aiPreset = el.dataset.aiPreset;
+      const pid = el.dataset.aiPreset;
+      if (el.dataset.aiTop === "1") {
+        if (state.aiPreset === pid && state.expandedAiParents.has(pid)) {
+          state.expandedAiParents.delete(pid);
+        } else {
+          state.expandedAiParents.add(pid);
+        }
+      } else if (el.dataset.aiParent) {
+        state.expandedAiParents.add(el.dataset.aiParent);
+      }
+      state.aiPreset = pid;
       state.aiCustomQuery = "";
       $("aiCustomQuery").value = "";
       state.page = 1;
@@ -1433,6 +1495,59 @@ function bindEvents() {
   $("btnDeletePermanent").addEventListener("click", () =>
     performDelete([...state.selectedIds], true)
   );
+
+  // Settings modal & recycle-confirm quick toggle
+  $("chkSkipRecycleConfirm").addEventListener("change", (e) => {
+    state.skipRecycleConfirm = e.target.checked;
+    savePrefs({ skip_recycle_confirm: state.skipRecycleConfirm });
+    syncSettingsUI();
+  });
+  $("chkIncludeThumbs").addEventListener("change", (e) => {
+    savePrefs({ include_thumbs_delete: e.target.checked });
+    syncSettingsUI();
+  });
+  $("btnSettings").addEventListener("click", () => {
+    syncSettingsUI();
+    $("settingsModal").classList.remove("hidden");
+  });
+  $("btnCloseSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
+  $("btnSaveSettings").addEventListener("click", () => {
+    state.skipRecycleConfirm = $("setSkipRecycleConfirm").checked;
+    state.skipFavoritesOnDelete = $("setSkipFavorites").checked;
+    $("chkIncludeThumbs").checked = $("setIncludeThumbs").checked;
+    state.gridDensity = $("setGridDensity").value;
+    state.pageSize = Number($("setPageSize").value) || 60;
+    state.aiExpandAll = $("setAiExpandAll").checked;
+    savePrefs({
+      skip_recycle_confirm: state.skipRecycleConfirm,
+      skip_favorites_on_delete: state.skipFavoritesOnDelete,
+      include_thumbs_delete: $("chkIncludeThumbs").checked,
+      grid_density: state.gridDensity,
+      page_size: state.pageSize,
+      ai_expand_all: state.aiExpandAll,
+    });
+    syncSettingsUI();
+    $("settingsModal").classList.add("hidden");
+    showToast("设置已保存并立即生效");
+    if (state.sidebarMode === "ai") {
+      renderGroupList();
+      loadAiItems();
+    } else if (state.sidebarMode !== "session") {
+      loadItems();
+    }
+  });
+  $("btnResetPrefs").addEventListener("click", () => {
+    if (!window.confirm("确定要恢复所有界面和扫描设置为默认值吗？（不会删除你的收藏和归类）")) return;
+    localStorage.removeItem(CONFIG_STORAGE_KEY);
+    state.skipRecycleConfirm = false;
+    state.skipFavoritesOnDelete = true;
+    state.gridDensity = "normal";
+    state.pageSize = 60;
+    state.aiExpandAll = false;
+    $("chkIncludeThumbs").checked = true;
+    syncSettingsUI();
+    showToast("已恢复默认设置");
+  });
 
   // Demo & Config modal
   $("btnDemo").addEventListener("click", loadDemo);

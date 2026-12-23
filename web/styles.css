@@ -360,6 +360,38 @@ body {
   align-content: start;
 }
 
+.media-grid.density-compact {
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.media-grid.density-compact .media-thumb-box {
+  height: 118px;
+}
+
+.media-grid.density-large {
+  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+  gap: 16px;
+}
+
+.media-grid.density-large .media-thumb-box {
+  height: 210px;
+}
+
+.settings-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #60a5fa;
+  letter-spacing: 0.5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(44, 59, 82, 0.7);
+}
+
+.settings-section-title:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
 .media-card {
   background: var(--bg-card);
   border: 1px solid var(--border);

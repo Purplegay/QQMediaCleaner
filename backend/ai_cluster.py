@@ -69,10 +69,10 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "beauty_cosplay": {
         "parent": "beauty",
-        "label": "Cosplay / 古风JK",
+        "label": "Cosplay / 漫展",
         "positive": [
             "a real life cosplay photo of a young woman wearing anime costume or wig",
-            "a pretty Asian woman wearing traditional hanfu, kimono, or JK school uniform",
+            "cosplayer girl portrait photo at anime convention",
         ],
         "negative": [
             "a 2D anime illustration drawing",
@@ -80,6 +80,48 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a photo of food, pet, or landscape",
             "a photo of a man",
             "a casual everyday T-shirt photo",
+        ],
+    },
+    "beauty_hanfu": {
+        "parent": "beauty",
+        "label": "古风 / 汉服 / 旗袍",
+        "positive": [
+            "a pretty Asian woman wearing traditional Chinese hanfu dress or qipao cheongsam",
+            "ancient Chinese style portrait photography of a young woman",
+        ],
+        "negative": [
+            "a 2D anime illustration",
+            "modern streetwear or T-shirt",
+            "a computer screenshot of text",
+            "a photo of food, pet, or man",
+        ],
+    },
+    "beauty_jk": {
+        "parent": "beauty",
+        "label": "JK / 校园制服",
+        "positive": [
+            "a young Asian girl wearing Japanese JK school uniform sailor suit pleated skirt",
+            "campus style portrait photo of a pretty female student in school uniform",
+        ],
+        "negative": [
+            "a 2D anime illustration drawing",
+            "a computer screenshot of text",
+            "a photo of food, pet, or man",
+            "traditional ancient hanfu dress",
+        ],
+    },
+    "beauty_swim": {
+        "parent": "beauty",
+        "label": "泳装 / 海边度假",
+        "positive": [
+            "a young woman in swimsuit or summer beach dress at the seaside or swimming pool",
+            "summer vacation beach portrait photo of a pretty woman",
+        ],
+        "negative": [
+            "winter coat or heavy clothes",
+            "a computer screenshot of text",
+            "an anime drawing",
+            "a photo of food, pet, or man",
         ],
     },
     "beauty_portrait": {
@@ -152,6 +194,32 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a photo of food or scenery",
         ],
     },
+    "anime_mecha": {
+        "parent": "anime",
+        "label": "机甲 / 科幻概念",
+        "positive": [
+            "an anime mecha robot gundam or sci-fi armored suit illustration",
+            "futuristic cyberpunk sci-fi digital concept art",
+        ],
+        "negative": [
+            "a real life portrait photograph",
+            "a photo of food or pet",
+            "a chat text screenshot",
+        ],
+    },
+    "anime_scene": {
+        "parent": "anime",
+        "label": "二次元风景壁纸",
+        "positive": [
+            "a Makoto Shinkai style anime sky clouds sunset landscape background art",
+            "scenic 2D anime environment illustration wallpaper without close-up face",
+        ],
+        "negative": [
+            "a real life photograph",
+            "a close-up anime character portrait",
+            "a computer text screenshot",
+        ],
+    },
     "game": {
         "label": "游戏截图 / 战绩界面",
         "positive": [
@@ -193,6 +261,33 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a document or spreadsheet",
         ],
     },
+    "game_fps": {
+        "parent": "game",
+        "label": "射击 / FPS / 吃鸡",
+        "positive": [
+            "a first person shooter FPS video game screenshot with gun weapon crosshair HUD",
+            "battle royale tactical shooter game screenshot",
+        ],
+        "negative": [
+            "a real life portrait photo",
+            "a chat text screenshot",
+            "an anime character drawing",
+            "a photo of food or pet",
+        ],
+    },
+    "game_moba": {
+        "parent": "game",
+        "label": "MOBA / 策略 / 卡牌",
+        "positive": [
+            "a MOBA or RTS strategy video game top-down map battle screenshot with minimap",
+            "a digital card game or chess strategy game board screenshot",
+        ],
+        "negative": [
+            "a real life portrait photo",
+            "a chat text screenshot",
+            "a photo of food or scenery",
+        ],
+    },
     "meme": {
         "label": "梗图 / 沙雕表情包",
         "positive": [
@@ -230,6 +325,32 @@ PRESETS: dict[str, dict[str, Any]] = {
         "negative": [
             "a clean portrait photograph without text",
             "a natural landscape photo",
+            "a code editor screenshot",
+        ],
+    },
+    "meme_animal": {
+        "parent": "meme",
+        "label": "沙雕动物梗图",
+        "positive": [
+            "a funny cat or doge shiba inu meme reaction image",
+            "humorous animal face meme sticker",
+        ],
+        "negative": [
+            "a clean human portrait photograph",
+            "a code editor screenshot",
+            "a landscape photo",
+        ],
+    },
+    "meme_celebrity": {
+        "parent": "meme",
+        "label": "影视 / 表情截屏梗",
+        "positive": [
+            "a funny movie TV show subtitle screenshot reaction meme",
+            "a humorous celebrity expression screenshot with Chinese subtitle",
+        ],
+        "negative": [
+            "a clean fashion portrait photo without subtitles",
+            "a landscape photo",
             "a code editor screenshot",
         ],
     },
@@ -274,15 +395,42 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "screen_qr": {
         "parent": "screenshot",
-        "label": "二维码 / 账单发票",
+        "label": "二维码 / 收款码",
         "positive": [
             "a QR code image, payment scan code, or group invite QR code",
-            "a screenshot of an electronic receipt, invoice, or payment order",
         ],
         "negative": [
             "a real life portrait photograph",
             "a landscape photo",
             "an anime illustration",
+            "a long text chat screenshot",
+        ],
+    },
+    "screen_order": {
+        "parent": "screenshot",
+        "label": "订单 / 快递 / 发票",
+        "positive": [
+            "a screenshot of an online shopping order, express delivery tracking, or payment bill",
+            "an electronic receipt, bank transfer record, or invoice document",
+        ],
+        "negative": [
+            "a real life portrait photograph",
+            "a landscape photo",
+            "an anime illustration",
+            "a video game screenshot",
+        ],
+    },
+    "screen_article": {
+        "parent": "screenshot",
+        "label": "帖子 / 长文 / 社媒",
+        "positive": [
+            "a mobile screenshot of a social media post, forum thread, or news article with text",
+            "a webpage screenshot showing comments or blog post",
+        ],
+        "negative": [
+            "a real life portrait photograph",
+            "a landscape photo",
+            "a video game screenshot",
         ],
     },
     "life_people": {
@@ -297,6 +445,32 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a funny internet meme with text",
             "a video game screenshot",
             "a photo of food without people",
+        ],
+    },
+    "life_group": {
+        "parent": "life_people",
+        "label": "聚会 / 多人合照",
+        "positive": [
+            "a group photo of several friends, colleagues, or family members posing together",
+            "dinner party or gathering group photograph of multiple people",
+        ],
+        "negative": [
+            "a solo selfie of one person",
+            "a computer screenshot of text",
+            "an anime drawing",
+        ],
+    },
+    "life_outdoor": {
+        "parent": "life_people",
+        "label": "旅行 / 户外生活照",
+        "positive": [
+            "an outdoor travel snapshot of a person visiting scenic spot, street, or park",
+            "casual daytime lifestyle photo outdoors",
+        ],
+        "negative": [
+            "a computer screenshot of text",
+            "an anime illustration",
+            "a studio indoor photo",
         ],
     },
     "pet": {
@@ -324,6 +498,12 @@ PRESETS: dict[str, dict[str, Any]] = {
         "positive": ["a cute photo of a dog or puppy"],
         "negative": ["a photo of a cat", "a photo of a person", "a screenshot of text", "a photo of food"],
     },
+    "pet_other": {
+        "parent": "pet",
+        "label": "其他萌宠 / 动物",
+        "positive": ["a cute photo of a rabbit, hamster, bird, duck, or small animal pet"],
+        "negative": ["a photo of a cat or dog", "a photo of a person", "a screenshot of text"],
+    },
     "food": {
         "label": "美食 / 餐饮",
         "positive": [
@@ -337,6 +517,30 @@ PRESETS: dict[str, dict[str, Any]] = {
             "an anime illustration",
         ],
     },
+    "food_meal": {
+        "parent": "food",
+        "label": "正餐 / 火锅烧烤",
+        "positive": [
+            "a photo of Chinese hotpot, barbecue BBQ, noodles, rice dish, or restaurant dinner meal",
+        ],
+        "negative": ["coffee cup or cake dessert", "a photo of a person", "a screenshot of text"],
+    },
+    "food_drink": {
+        "parent": "food",
+        "label": "奶茶 / 咖啡甜品",
+        "positive": [
+            "a photo of bubble tea, latte coffee cup, cake, ice cream, or pastry dessert",
+        ],
+        "negative": ["savory meat hotpot meal", "a photo of a person", "a screenshot of text"],
+    },
+    "food_snack": {
+        "parent": "food",
+        "label": "水果 / 零食",
+        "positive": [
+            "a photo of fresh fruit, packaged snacks, chips, or fruit platter",
+        ],
+        "negative": ["a photo of a person", "a screenshot of text", "hotpot dinner"],
+    },
     "scenery": {
         "label": "风景 / 旅行建筑",
         "positive": [
@@ -349,6 +553,30 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a photo of food",
             "an internet meme",
         ],
+    },
+    "scenery_nature": {
+        "parent": "scenery",
+        "label": "山水 / 日落天空",
+        "positive": [
+            "a natural landscape photo of mountains, ocean, clouds, sunset sky, or forest",
+        ],
+        "negative": ["city skyscrapers at night", "a photo of a person", "a screenshot of text"],
+    },
+    "scenery_city": {
+        "parent": "scenery",
+        "label": "城市夜景 / 建筑",
+        "positive": [
+            "city skyline night view, neon street buildings, bridge, or urban architecture photo",
+        ],
+        "negative": ["natural forest mountain without buildings", "a photo of a person", "a screenshot of text"],
+    },
+    "scenery_car": {
+        "parent": "scenery",
+        "label": "汽车 / 交通工具",
+        "positive": [
+            "a photo of a car, sports car, motorcycle, train, or airplane",
+        ],
+        "negative": ["a photo of a person portrait", "a photo of food", "a screenshot of text"],
     },
 }
 

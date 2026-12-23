@@ -41,8 +41,8 @@
         <button class="btn btn-warning" id="btnAutoDedup">一键自动去重</button>
         <button class="btn btn-secondary" id="btnJunkClean">清理日志/缓存</button>
         <button class="btn btn-accent" id="btnBatchMatch">MD5 批量反查</button>
-        <button class="btn btn-secondary" id="btnDemo">演示数据</button>
-        <button class="btn btn-primary" id="btnConfig">数据源配置</button>
+        <button class="btn btn-secondary" id="btnSettings">⚙ 设置</button>
+        <button class="btn btn-primary" id="btnConfig">数据源</button>
       </div>
     </header>
 
@@ -225,6 +225,10 @@
       已选 <strong id="selectedCount">0</strong> 项 · 预计释放 <strong id="selectedBytes">0 B</strong>
     </div>
     <div class="action-bar-controls">
+      <label class="checkbox-inline" title="开启后移入回收站不再弹出确认框，彻底删除仍会确认">
+        <input type="checkbox" id="chkSkipRecycleConfirm" />
+        <span>回收站免提示</span>
+      </label>
       <label class="checkbox-inline">
         <input type="checkbox" id="chkIncludeThumbs" checked />
         <span>连带清理缩略图</span>
@@ -429,6 +433,63 @@
       <div class="modal-footer">
         <button class="btn btn-danger-soft" id="btnJunkRecycle">移入回收站</button>
         <button class="btn btn-danger" id="btnJunkPermanent">彻底物理删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置中心弹窗 -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>⚙ 偏好设置中心</h2>
+        <button class="icon-btn" id="btnCloseSettings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section-title">清理与防误删</div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setSkipRecycleConfirm" />
+          <span>移入回收站时免弹窗确认（推荐，移入回收站随时可还原）</span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setSkipFavorites" checked />
+          <span>批量删除与去重时自动跳过已收藏文件</span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setIncludeThumbs" checked />
+          <span>删除原图/视频时默认连带清理缩略图</span>
+        </label>
+
+        <div class="settings-section-title">浏览与分组显示</div>
+        <div class="form-group">
+          <label>媒体卡片预览密度</label>
+          <select id="setGridDensity" class="select full-width">
+            <option value="compact">紧凑小图（一排更多，适合快速扫图）</option>
+            <option value="normal" selected>标准卡片（推荐）</option>
+            <option value="large">大图沉浸（适合欣赏美女写真 / 壁纸）</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>每页加载数量</label>
+          <select id="setPageSize" class="select full-width">
+            <option value="30">30 项 / 页</option>
+            <option value="60" selected>60 项 / 页（推荐）</option>
+            <option value="120">120 项 / 页</option>
+            <option value="200">200 项 / 页</option>
+          </select>
+        </div>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setAiExpandAll" />
+          <span>AI 聚拢默认展开全部 36 个精细子分支（关闭时仅展开当前选中大类）</span>
+        </label>
+
+        <div class="settings-section-title">其他工具</div>
+        <div class="form-row">
+          <button class="btn btn-secondary btn-sm" id="btnDemo">加载演示数据集</button>
+          <button class="btn btn-ghost btn-sm" id="btnResetPrefs">恢复默认设置</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="btnSaveSettings">保存并生效</button>
       </div>
     </div>
   </div>
