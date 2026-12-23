@@ -2903,7 +2903,36 @@ function bindEvents() {
     e.stopPropagation();
     navigatePreview(1);
   });
+  // Click backdrop or press Esc to close any modal
+  [
+    "settingsModal",
+    "configModal",
+    "dedupModal",
+    "batchMatchModal",
+    "assignModal",
+    "junkModal",
+    "trashModal",
+  ].forEach((mid) => {
+    const el = $(mid);
+    if (el) {
+      el.addEventListener("click", (e) => {
+        if (e.target === el) el.classList.add("hidden");
+      });
+    }
+  });
+
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("previewModal").classList.contains("hidden")) {
+        $("previewStage").innerHTML = "";
+        $("previewModal").classList.add("hidden");
+        return;
+      }
+      ["settingsModal", "configModal", "dedupModal", "batchMatchModal", "assignModal", "junkModal", "trashModal"].forEach(
+        (mid) => $(mid)?.classList.add("hidden")
+      );
+      return;
+    }
     if ($("previewModal").classList.contains("hidden")) return;
     const tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -2913,9 +2942,6 @@ function bindEvents() {
     } else if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") {
       e.preventDefault();
       navigatePreview(1);
-    } else if (e.key === "Escape") {
-      $("previewStage").innerHTML = "";
-      $("previewModal").classList.add("hidden");
     }
   });
   $("previewModal").addEventListener("click", (e) => {
