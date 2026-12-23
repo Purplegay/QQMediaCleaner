@@ -517,6 +517,50 @@ class AppState:
             "junk": self.inspect_junk_caches(),
         }
 
+    def incremental_sync_new_media(self, auto_ai_index: bool = True) -> dict[str, Any]:
+        """Scan current account for newly arrived media files without resetting UI/caches."""
+        with self.lock:
+            if not self.account_dir or self.is_demo:
+                return {"added_count": 0, "ai_started": False}
+            account_dir = self.account_dir
+            include_emoji = self.include_emoji
+            include_file_media = self.include_file_media
+            merge_thumbs = self.merge_thumbs
+            existing_paths = {it["path"] for it in self.items}
+            next_idx = len(self.items) + 1
+
+        fresh = scan_qqnt_media(
+            account_dir=account_dir,
+            include_emoji=include_emoji,
+            include_file_media=include_file_media,
+            merge_thumbs=merge_thumbs,
+        )
+        new_items: list[dict[str, Any]] = []
+        for it in fresh["items"]:
+            if it["path"] not in existing_paths:
+                it["id"] = f"m_inc_{next_idx}"
+                next_idx += 1
+                it["source_id"] = "unassigned"
+                new_items.append(it)
+
+        ai_started = False
+        if new_items:
+            with self.lock:
+                self.items = new_items + self.items
+                for it in new_items:
+                    self.item_by_id[it["id"]] = it
+                self._recompute_groups_locked()
+                items_ref = list(self.items)
+            if auto_ai_index and self.ai_engine.is_model_ready():
+                st = self.ai_engine.start_indexing(account_dir, items_ref, max_items=0)
+                ai_started = bool(st.get("running"))
+
+        return {
+            "added_count": len(new_items),
+            "ai_started": ai_started,
+            "state": self.summary() if new_items else None,
+        }
+
     def get_feature_groups(self) -> list[dict[str, Any]]:
         with self.lock:
             if self.feature_groups is not None:
@@ -1300,6 +1344,15 @@ def make_handler(state: AppState):
                 with state.lock:
                     items_ref = list(state.items)
                 self._send_json(state.ai_engine.status(items_ref))
+                return
+
+            if path == "/api/incremental-sync":
+                auto_ai = bool(body.get("auto_ai_index", True))
+                try:
+                    res = state.incremental_sync_new_media(auto_ai_index=auto_ai)
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
                 return
 
             self._send_json({"error": "Not found"}, status=404)

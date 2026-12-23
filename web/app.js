@@ -38,6 +38,8 @@ const state = {
   gridDensity: "normal",
   aiExpandAll: false,
   hideVideoThumbs: false,
+  autoIncrementalAi: true,
+  incrementalTimer: null,
   expandedAiParents: new Set(["beauty"]),
 };
 
@@ -153,6 +155,9 @@ function applySavedPrefsToForm(prefs) {
   if (typeof prefs.hide_video_thumbs === "boolean") {
     state.hideVideoThumbs = prefs.hide_video_thumbs;
   }
+  if (typeof prefs.auto_incremental_ai === "boolean") {
+    state.autoIncrementalAi = prefs.auto_incremental_ai;
+  }
   syncSettingsUI();
 }
 
@@ -165,6 +170,7 @@ function syncSettingsUI() {
   $("setPageSize").value = String(state.pageSize);
   $("setAiExpandAll").checked = state.aiExpandAll;
   $("setHideVideoThumbs").checked = state.hideVideoThumbs;
+  $("setAutoIncrementalAi").checked = state.autoIncrementalAi;
   $("filterHideVideoThumbs").checked = state.hideVideoThumbs;
   $("aiHideVideoThumbs").checked = state.hideVideoThumbs;
 
@@ -189,6 +195,7 @@ async function init() {
       if (state.sidebarMode !== "feature") {
         await loadItems();
       }
+      triggerAutoIncrementalAiOnReady();
     } else if (prefs.account_dir || state.accounts.length > 0) {
       const targetDir = prefs.account_dir || state.accounts[0].account_dir;
       $("cfgAccountDir").value = targetDir;
@@ -227,6 +234,52 @@ function populateAccountsSelect() {
   });
 }
 
+async function triggerAutoIncrementalAiOnReady() {
+  if (!state.autoIncrementalAi || !state.summary || state.summary.is_demo) return;
+  try {
+    const st = await apiGet(`/api/ai/status?threshold=${encodeURIComponent(String(state.aiThreshold))}&hide_video_thumbs=${state.hideVideoThumbs ? "1" : "0"}`);
+    state.aiStatus = st;
+    // If user already has an AI cache and new unindexed images arrived, automatically index them!
+    if (st.model_ready && !st.running && st.indexed_in_current > 0 && st.remaining_unindexed > 0) {
+      await apiPost("/api/ai/start", { max_items: 0 });
+      showToast(`检测到 ${st.remaining_unindexed} 张新增图片，已在后台自动增量 AI 建库`);
+      if (state.sidebarMode === "ai") {
+        await refreshAiStatus(true);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  setupIncrementalWatcher();
+}
+
+function setupIncrementalWatcher() {
+  if (state.incrementalTimer) {
+    clearInterval(state.incrementalTimer);
+    state.incrementalTimer = null;
+  }
+  if (!state.autoIncrementalAi) return;
+  state.incrementalTimer = setInterval(async () => {
+    if (!state.summary || state.summary.is_demo) return;
+    try {
+      const res = await apiPost("/api/incremental-sync", { auto_ai_index: true });
+      if (res.added_count > 0) {
+        if (res.state) applySummary(res.state);
+        showToast(`自动发现 ${res.added_count} 张 QQ 新图，已同步并增量 AI 建库`);
+        if (state.sidebarMode === "ai") {
+          await refreshAiStatus(true);
+        } else if (state.sidebarMode === "session") {
+          await loadSessions();
+        } else {
+          await loadItems();
+        }
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, 60000);
+}
+
 async function runScan(payload) {
   showToast("正在扫描 QQNT 图片和视频...");
   const summary = await apiPost("/api/scan", payload);
@@ -236,6 +289,7 @@ async function runScan(payload) {
   applySummary(summary);
   await loadItems();
   showToast(`扫描完成：共 ${summary.stats?.item_count || 0} 项`);
+  triggerAutoIncrementalAiOnReady();
 }
 
 async function loadDemo() {
@@ -1551,6 +1605,7 @@ function bindEvents() {
     state.pageSize = Number($("setPageSize").value) || 60;
     state.aiExpandAll = $("setAiExpandAll").checked;
     state.hideVideoThumbs = $("setHideVideoThumbs").checked;
+    state.autoIncrementalAi = $("setAutoIncrementalAi").checked;
     savePrefs({
       skip_recycle_confirm: state.skipRecycleConfirm,
       skip_favorites_on_delete: state.skipFavoritesOnDelete,
@@ -1559,8 +1614,10 @@ function bindEvents() {
       page_size: state.pageSize,
       ai_expand_all: state.aiExpandAll,
       hide_video_thumbs: state.hideVideoThumbs,
+      auto_incremental_ai: state.autoIncrementalAi,
     });
     syncSettingsUI();
+    setupIncrementalWatcher();
     $("settingsModal").classList.add("hidden");
     showToast("设置已保存并立即生效");
     if (state.sidebarMode === "ai") {
@@ -1580,6 +1637,8 @@ function bindEvents() {
     state.pageSize = 60;
     state.aiExpandAll = false;
     state.hideVideoThumbs = false;
+    state.autoIncrementalAi = true;
+    setupIncrementalWatcher();
     $("chkIncludeThumbs").checked = true;
     syncSettingsUI();
     showToast("已恢复默认设置");
