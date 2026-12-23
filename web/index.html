@@ -331,6 +331,10 @@
         <input type="checkbox" id="chkSkipRecycleConfirm" />
         <span>回收站免提示</span>
       </label>
+      <label class="checkbox-inline" title="移入回收站时同时标记为不喜欢，减少类似推荐。此选项会保存在设置中。">
+        <input type="checkbox" id="chkDislikeOnRecycle" checked />
+        <span>回收时标记不喜欢</span>
+      </label>
       <label class="checkbox-inline">
         <input type="checkbox" id="chkIncludeThumbs" checked />
         <span>连带清理缩略图</span>
@@ -584,6 +588,10 @@
         <label class="checkbox-inline">
           <input type="checkbox" id="setSkipRecycleConfirm" />
           <span>移入回收站时免弹窗确认（推荐，移入回收站随时可还原）</span>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="setDislikeOnRecycle" checked />
+          <span>移入回收站时同时标记为「不喜欢」，减少类似推荐（还原文件后保留标记）</span>
         </label>
         <label class="checkbox-inline">
           <input type="checkbox" id="setSkipFavorites" checked />

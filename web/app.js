@@ -40,6 +40,7 @@ const state = {
   aiPollTimer: null,
   featurePollTimer: null,
   skipRecycleConfirm: false,
+  dislikeOnRecycle: true,
   skipFavoritesOnDelete: true,
   gridDensity: "normal",
   aiExpandAll: false,
@@ -167,6 +168,9 @@ function applySavedPrefsToForm(prefs) {
   if (typeof prefs.skip_recycle_confirm === "boolean") {
     state.skipRecycleConfirm = prefs.skip_recycle_confirm;
   }
+  if (typeof prefs.dislike_on_recycle === "boolean") {
+    state.dislikeOnRecycle = prefs.dislike_on_recycle;
+  }
   if (typeof prefs.skip_favorites_on_delete === "boolean") {
     state.skipFavoritesOnDelete = prefs.skip_favorites_on_delete;
   }
@@ -263,6 +267,8 @@ function applySavedPrefsToForm(prefs) {
 function syncSettingsUI() {
   $("chkSkipRecycleConfirm").checked = state.skipRecycleConfirm;
   $("setSkipRecycleConfirm").checked = state.skipRecycleConfirm;
+  $("chkDislikeOnRecycle").checked = state.dislikeOnRecycle;
+  $("setDislikeOnRecycle").checked = state.dislikeOnRecycle;
   $("setSkipFavorites").checked = state.skipFavoritesOnDelete;
   $("setIncludeThumbs").checked = $("chkIncludeThumbs").checked;
   $("setGridDensity").value = state.gridDensity;
@@ -2268,12 +2274,13 @@ async function toggleFavorite(itemIds, favorite, folder = null) {
 
 async function performDelete(ids, permanent) {
   if (!ids.length) return;
+  const dislike = !permanent && state.dislikeOnRecycle;
   const needConfirm = permanent || !state.skipRecycleConfirm;
   if (needConfirm) {
     const favHint = state.skipFavoritesOnDelete ? "（已收藏文件会自动跳过保护）" : "";
     const actionText = permanent
       ? `确定要【彻底删除】选中的 ${ids.length} 项吗？此操作不可恢复！${favHint}`
-      : `确定要将选中的 ${ids.length} 项移入 Windows 回收站吗？${favHint}`;
+      : `确定要将选中的 ${ids.length} 项移入内置回收站吗？${dislike ? "成功移入的媒体会同时标记为「不喜欢」。" : ""}${favHint}`;
     if (!window.confirm(actionText)) return;
   }
 
@@ -2283,13 +2290,11 @@ async function performDelete(ids, permanent) {
       include_thumbs: $("chkIncludeThumbs").checked,
       permanent,
       skip_favorites: state.skipFavoritesOnDelete,
+      dislike_on_recycle: dislike,
     });
-    const skippedFav = state.skipFavoritesOnDelete;
-    const actuallyRemovedIds = ids.filter((id) => {
-      if (!skippedFav) return true;
-      const it = state.currentItems.find((x) => x.id === id);
-      return !it || !it.is_favorite;
-    });
+    const actuallyRemovedIds = res.removed_ids ?? ids.filter(id =>
+      res.deleted_paths.includes(state.currentItems.find(it => it.id === id)?.path)
+    );
     ids.forEach((id) => state.selectedIds.delete(id));
     applySummary(res.state, {
       skipSidebarRender: state.sidebarMode === "ai" || state.sidebarMode === "similar" || state.sidebarMode === "discover",
@@ -2299,7 +2304,7 @@ async function performDelete(ids, permanent) {
       removeGridCardsInPlace(actuallyRemovedIds);
     } else if (state.sidebarMode === "similar") {
       // Remove deleted items in-place without triggering a full similar-image rescan
-      const delSet = new Set(ids);
+      const delSet = new Set(actuallyRemovedIds);
       state.simRedundantIds = state.simRedundantIds.filter((x) => !delSet.has(x));
       state.simGroups = state.simGroups
         .map((g) => {
@@ -2318,7 +2323,7 @@ async function performDelete(ids, permanent) {
       renderSimilarGroupCards();
     } else if (state.sidebarMode === "discover") {
       // Replace deleted cards in-place from reserve queue without reflowing the grid
-      ids.forEach((id) => {
+      actuallyRemovedIds.forEach((id) => {
         const card = $("recMasonryGrid").querySelector(`.pin-card[data-pin-id="${CSS.escape(id)}"]`);
         if (card) replacePinCardInPlace(card, id);
       });
@@ -2330,9 +2335,11 @@ async function performDelete(ids, permanent) {
     }
     updateActionBar();
     const skipHint = res.skipped_favorites ? `（已自动保护跳过 ${res.skipped_favorites} 个收藏文件）` : "";
-    showToast(
-      `清理完成：已${permanent ? "彻底删除" : "移入回收站"} ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}${skipHint}`
-    );
+    const feedback = res.dislike_warning || (dislike && !res.removed_ids ? "请重启服务以启用自动标记" : res.dislikes_added ? `新增 ${res.dislikes_added} 项不喜欢` : "");
+    const result = permanent
+      ? `已彻底删除 ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}`
+      : `已移入回收站 ${res.trashed_items} 项`;
+    showToast(result + skipHint + (feedback ? " · " + feedback : ""));
   } catch (err) {
     showToast(`清理失败：${err.message}`);
   }
@@ -3754,6 +3761,11 @@ function bindEvents() {
     savePrefs({ skip_recycle_confirm: state.skipRecycleConfirm });
     syncSettingsUI();
   });
+  $("chkDislikeOnRecycle").addEventListener("change", (e) => {
+    state.dislikeOnRecycle = e.target.checked;
+    savePrefs({ dislike_on_recycle: state.dislikeOnRecycle });
+    syncSettingsUI();
+  });
   $("chkIncludeThumbs").addEventListener("change", (e) => {
     savePrefs({ include_thumbs_delete: e.target.checked });
     syncSettingsUI();
@@ -3765,6 +3777,7 @@ function bindEvents() {
   $("btnCloseSettings").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
   $("btnSaveSettings").addEventListener("click", () => {
     state.skipRecycleConfirm = $("setSkipRecycleConfirm").checked;
+    state.dislikeOnRecycle = $("setDislikeOnRecycle").checked;
     state.skipFavoritesOnDelete = $("setSkipFavorites").checked;
     $("chkIncludeThumbs").checked = $("setIncludeThumbs").checked;
     state.gridDensity = $("setGridDensity").value;
@@ -3778,6 +3791,7 @@ function bindEvents() {
     state.trashExpireDays = Number($("setTrashExpireDays").value) || 0;
     savePrefs({
       skip_recycle_confirm: state.skipRecycleConfirm,
+      dislike_on_recycle: state.dislikeOnRecycle,
       skip_favorites_on_delete: state.skipFavoritesOnDelete,
       include_thumbs_delete: $("chkIncludeThumbs").checked,
       grid_density: state.gridDensity,
@@ -3806,6 +3820,7 @@ function bindEvents() {
     if (!window.confirm("确定要恢复所有界面和扫描设置为默认值吗？（不会删除你的收藏和归类）")) return;
     localStorage.removeItem(CONFIG_STORAGE_KEY);
     state.skipRecycleConfirm = false;
+    state.dislikeOnRecycle = true;
     state.skipFavoritesOnDelete = true;
     state.gridDensity = "normal";
     state.pageSize = 60;

@@ -294,6 +294,8 @@ class TestQQMediaCleaner(unittest.TestCase):
             with urllib.request.urlopen(to_trash_req) as resp:
                 t_res = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(t_res["mode"], "app_trash")
+            self.assertEqual(t_res["dislikes_added"], 1)
+            self.assertIn(trash_target["media_key"], state.dislikes)
             self.assertFalse(orig_path.exists())
 
             with urllib.request.urlopen(f"{base}/api/trash") as resp:

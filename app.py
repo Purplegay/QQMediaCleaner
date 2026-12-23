@@ -155,7 +155,7 @@ class AppState:
             self.feature_total = len(items)
             if not is_demo:
                 self.fav_folders, self.favorites, self.fav_parents = self._load_favorites_locked()
-                self.dislikes = self._load_dislikes_locked()
+                self.dislikes = self._read_dislikes(self.account_dir)
                 self.dismissed = self._load_dismissed_locked()
                 self.ai_engine.bind_account(self.account_dir)
             else:
@@ -339,6 +339,7 @@ class AppState:
         include_thumbs: bool = True,
         permanent: bool = False,
         skip_favorites: bool = True,
+        dislike_on_recycle: bool = True,
     ) -> dict[str, Any]:
         with self.lock:
             if not self.nt_data_dir:
@@ -360,6 +361,7 @@ class AppState:
                         target_paths.append(th["path"])
             nt_data_dir = self.nt_data_dir
             account_dir = self.account_dir
+            is_demo = self.is_demo
 
         if permanent:
             res = delete_media_files(target_paths, allowed_root=nt_data_dir, permanent=True)
@@ -374,8 +376,26 @@ class AppState:
 
         # Refresh in-memory state by removing deleted files
         deleted_set = set(res["deleted_paths"])
+        removed = [it for it in target_items if it["path"] in deleted_set]
+        res["removed_ids"] = [it["id"] for it in removed]
+        res["dislikes_added"] = 0
         if deleted_set:
             with self.lock:
+                if not permanent and dislike_on_recycle and removed:
+                    # The active account can change while large files are moving.
+                    active = self.account_dir == account_dir and self.is_demo == is_demo
+                    keys = {it["media_key"] for it in removed}
+                    try:
+                        previous = self.dislikes if active else self._read_dislikes(account_dir)
+                        added = keys - previous
+                        if added and not is_demo:
+                            self._write_dislikes(account_dir, previous | added)
+                        if active:
+                            self.dislikes.update(added)
+                        res["dislikes_added"] = len(added)
+                    except OSError:
+                        # The move already succeeded. Never report it as a failed deletion.
+                        res["dislike_warning"] = "未能保存不喜欢记录"
                 remaining: list[dict[str, Any]] = []
                 for it in self.items:
                     if it["path"] in deleted_set:
@@ -1034,10 +1054,8 @@ class AppState:
         safe_uin = "".join(ch for ch in uin if ch.isalnum() or ch in ("_", "-")) or "account"
         return DATA_DIR / f"dislikes_{safe_uin}_{key}.json"
 
-    def _load_dislikes_locked(self) -> set[str]:
-        if not self.account_dir:
-            return set()
-        fp = self._dislikes_file(self.account_dir)
+    def _read_dislikes(self, account_dir: str) -> set[str]:
+        fp = self._dislikes_file(account_dir)
         if not fp.is_file():
             return set()
         try:
@@ -1049,12 +1067,17 @@ class AppState:
     def _persist_dislikes_locked(self) -> None:
         if self.is_demo or not self.account_dir:
             return
+        self._write_dislikes(self.account_dir, self.dislikes)
+
+    def _write_dislikes(self, account_dir: str, keys: set[str]) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        fp = self._dislikes_file(self.account_dir)
-        fp.write_text(
-            json.dumps({"dislikes": sorted(self.dislikes)}, ensure_ascii=False, indent=2),
+        fp = self._dislikes_file(account_dir)
+        temp = fp.with_suffix(".tmp")
+        temp.write_text(
+            json.dumps({"dislikes": sorted(keys)}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        temp.replace(fp)
 
     def set_dislikes(self, item_ids: list[str], dislike: bool = True, clear_all: bool = False) -> dict[str, Any]:
         with self.lock:
@@ -1778,6 +1801,7 @@ def make_handler(state: AppState):
                         include_thumbs=bool(body.get("include_thumbs", True)),
                         permanent=bool(body.get("permanent", False)),
                         skip_favorites=bool(body.get("skip_favorites", True)),
+                        dislike_on_recycle=bool(body.get("dislike_on_recycle", True)),
                     )
                     self._send_json(res)
                 except Exception as exc:

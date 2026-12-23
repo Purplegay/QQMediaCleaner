@@ -838,15 +838,25 @@ body {
   padding: 12px 18px;
   display: flex;
   align-items: center;
-  gap: 20px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 20px;
   z-index: 40;
 }
 
 .action-bar-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
+  min-width: 0;
+  white-space: nowrap;
 }
+
+#actionFavFolderSelect { max-width: min(220px, 72vw); }
 
 /* Form controls */
 .input,
@@ -1534,7 +1544,8 @@ body {
 
 /* Account selection */
 #configModal .modal { width: 650px; }
-#configModal .modal-body { max-height: calc(100vh - 185px); overflow-y: auto; }
+#configModal .modal-body,
+#settingsModal .modal-body { max-height: calc(100vh - 185px); overflow-y: auto; }
 #configModal button:disabled { cursor: wait; opacity: 0.6; }
 @media (max-width: 1400px) {
   .topbar { flex-wrap: wrap; gap: 8px; }

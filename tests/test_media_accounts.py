@@ -66,6 +66,64 @@ class MediaAccountsTests(unittest.TestCase):
         self.assertEqual(s.incremental_sync_new_media(False)["added_count"], 0)
         self.assertEqual(s.analyze_duplicates()["group_count"], 1)
 
+    def test_recycle_dislikes_only_successful_media(self):
+        s = AppState()
+        s.scan(str(self.wx))
+        movie = next(i for i in s.items if i["is_video_file"])
+        photo = next(i for i in s.items if i["filename"] == "photo.jpg")
+        missing = next(i for i in s.items if i["filename"] == "cache.jpg")
+        s.set_favorites([photo["id"]])
+        Path(missing["path"]).unlink()
+        result = s.delete_items([movie["id"], photo["id"], missing["id"], "unknown"])
+        self.assertEqual(result["skipped_favorites"], 1)
+        self.assertEqual(result["trashed_items"], 1)
+        self.assertEqual(result["removed_ids"], [movie["id"]])
+        self.assertEqual(result["dislikes_added"], 1)
+        self.assertEqual(s.dislikes, {movie["media_key"]})
+        self.assertEqual(s.scan(str(self.qq))["dislike_count"], 0)
+        self.assertEqual(s.scan(str(self.wx))["dislike_count"], 1)
+        self.assertEqual(s.set_dislikes([], clear_all=True)["dislike_count"], 0)
+        self.assertEqual(s.scan(str(self.wx))["dislike_count"], 0)
+
+    def test_recycle_dislike_disabled_or_permanent(self):
+        s = AppState()
+        s.scan(str(self.wx))
+        first, second = s.items[:2]
+        self.assertEqual(s.delete_items([first["id"]], dislike_on_recycle=False)["trashed_items"], 1)
+        self.assertGreater(s.delete_items([second["id"]], permanent=True)["deleted_count"], 0)
+        self.assertFalse(s.dislikes)
+        self.assertEqual(s.scan(str(self.wx))["dislike_count"], 0)
+
+    def test_recycle_feedback_stays_with_original_account(self):
+        s = AppState()
+        s.scan(str(self.wx))
+        item = s.items[0]
+        move = s.trash_vault.move_items_to_trash
+
+        def switch_while_moving(**kwargs):
+            s.scan(str(self.qq))
+            return move(**kwargs)
+
+        with patch.object(s.trash_vault, "move_items_to_trash", switch_while_moving):
+            result = s.delete_items([item["id"]])
+        self.assertEqual(result["dislikes_added"], 1)
+        self.assertFalse(s.dislikes)
+        s.scan(str(self.wx))
+        self.assertEqual(s.dislikes, {item["media_key"]})
+
+    def test_recycle_feedback_write_failure_keeps_restore_available(self):
+        s = AppState()
+        s.scan(str(self.qq))
+        item = s.items[0]
+        with patch.object(s, "_write_dislikes", side_effect=OSError("disk full")):
+            result = s.delete_items([item["id"]])
+        self.assertIn("dislike_warning", result)
+        self.assertEqual(result["dislikes_added"], 0)
+        self.assertFalse(s.dislikes)
+        entry, = s.trash_vault.list_entries(s.account_dir)
+        s.trash_vault.restore_entries(s.account_dir, [entry["trash_id"]])
+        self.assertTrue(Path(item["path"]).is_file())
+
     def test_isolated_favorites_and_recoverable_trash(self):
         s = AppState()
         s.scan(str(self.qq))
