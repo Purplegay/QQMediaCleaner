@@ -968,6 +968,7 @@ class LocalAIClusterEngine:
         sort_by: str = "score_desc",
         media_type: str = "all",
         only_fav: bool = False,
+        min_kb: float = 0.0,
         favorites: set[str] | None = None,
         page: int = 1,
         page_size: int = 60,
@@ -1025,6 +1026,7 @@ class LocalAIClusterEngine:
 
         hits: list[tuple[float, dict[str, Any]]] = []
         fav_set = favorites or set()
+        min_bytes = int(min_kb * 1024)
         for score, it in zip(probs, matched_items):
             sc = float(score)
             if sc < threshold:
@@ -1033,9 +1035,13 @@ class LocalAIClusterEngine:
                 continue
             if only_fav and it.get("media_key") not in fav_set:
                 continue
+            if min_bytes > 0 and it.get("total_size", it.get("size", 0)) < min_bytes:
+                continue
             hits.append((sc, it))
 
-        if sort_by == "size_desc":
+        if sort_by == "score_asc":
+            hits.sort(key=lambda x: x[0])
+        elif sort_by == "size_desc":
             hits.sort(key=lambda x: (x[1].get("total_size", 0), x[0]), reverse=True)
         elif sort_by == "size_asc":
             hits.sort(key=lambda x: (x[1].get("total_size", 0), -x[0]))
@@ -1043,6 +1049,8 @@ class LocalAIClusterEngine:
             hits.sort(key=lambda x: (x[1].get("mtime", 0.0), x[0]), reverse=True)
         elif sort_by == "time_asc":
             hits.sort(key=lambda x: (x[1].get("mtime", 0.0), -x[0]))
+        elif sort_by == "ext_asc":
+            hits.sort(key=lambda x: (x[1].get("ext", ""), -x[0]))
         else:
             hits.sort(key=lambda x: x[0], reverse=True)
         total = len(hits)

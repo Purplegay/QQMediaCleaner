@@ -147,11 +147,21 @@
               <input type="range" id="aiThresholdRange" min="40" max="95" step="5" value="65" style="width:120px;" />
             </label>
             <select id="aiSort" class="select">
-              <option value="score_desc">AI 置信度最高</option>
-              <option value="size_desc">体积最大优先</option>
-              <option value="size_asc">体积最小优先</option>
-              <option value="time_desc">最新优先</option>
-              <option value="time_asc">最早优先</option>
+              <option value="score_desc">按 AI 置信度从高到低</option>
+              <option value="score_asc">按 AI 置信度从低到高</option>
+              <option value="size_desc">按体积从大到小（高清在前）</option>
+              <option value="size_asc">按体积从小到大（小图在前）</option>
+              <option value="time_desc">按时间从新到旧</option>
+              <option value="time_asc">按时间从旧到新</option>
+              <option value="ext_asc">按文件格式分组排序</option>
+            </select>
+            <select id="aiMinKb" class="select">
+              <option value="0">不限大小</option>
+              <option value="100">大于 100 KB（滤小表情）</option>
+              <option value="300">大于 300 KB</option>
+              <option value="500">大于 500 KB</option>
+              <option value="1024">大于 1 MB</option>
+              <option value="5120">大于 5 MB</option>
             </select>
             <select id="aiMediaType" class="select">
               <option value="all">全部类型</option>

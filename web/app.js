@@ -27,6 +27,7 @@ const state = {
   aiPreset: "beauty",
   aiThreshold: 0.65,
   aiSort: "score_desc",
+  aiMinKb: "0",
   aiMediaType: "all",
   aiOnlyFav: false,
   aiCustomQuery: "",
@@ -157,6 +158,14 @@ function applySavedPrefsToForm(prefs) {
   }
   if (typeof prefs.auto_incremental_ai === "boolean") {
     state.autoIncrementalAi = prefs.auto_incremental_ai;
+  }
+  if (prefs.ai_sort) {
+    state.aiSort = prefs.ai_sort;
+    $("aiSort").value = prefs.ai_sort;
+  }
+  if (prefs.ai_min_kb !== undefined) {
+    state.aiMinKb = String(prefs.ai_min_kb);
+    $("aiMinKb").value = state.aiMinKb;
   }
   syncSettingsUI();
 }
@@ -1161,6 +1170,7 @@ async function loadAiItems() {
     q: state.aiCustomQuery,
     threshold: String(state.aiThreshold),
     sort: state.aiSort,
+    min_kb: state.aiMinKb,
     media_type: state.aiMediaType,
     only_fav: state.aiOnlyFav ? "1" : "0",
     hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
@@ -1530,6 +1540,13 @@ function bindEvents() {
   });
   $("aiSort").addEventListener("change", (e) => {
     state.aiSort = e.target.value;
+    savePrefs({ ai_sort: state.aiSort });
+    state.page = 1;
+    loadAiItems();
+  });
+  $("aiMinKb").addEventListener("change", (e) => {
+    state.aiMinKb = e.target.value;
+    savePrefs({ ai_min_kb: state.aiMinKb });
     state.page = 1;
     loadAiItems();
   });
