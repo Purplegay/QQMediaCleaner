@@ -834,6 +834,44 @@ body {
   border-radius: 6px;
 }
 
+.ai-sub-branches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 6px 6px 18px;
+}
+
+.ai-sub-chip {
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.ai-sub-chip:hover {
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.ai-sub-chip.active {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+
+.ai-sub-chip .sub-cnt {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
 .view-mode-switch {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

@@ -907,8 +907,16 @@ function renderAiSidebar(container) {
   const indexed = st.indexed_in_current || 0;
   const remaining = st.remaining_unindexed !== undefined ? st.remaining_unindexed : Math.max(0, (st.total_indexable || 0) - indexed);
   const pct = Math.min(100, Math.round((indexed / total) * 100));
-  const presets = st.presets || [{ id: "beauty", label: "美女 / 人像写真", count: 0, total_bytes: 0 }];
-  const maxPresetBytes = Math.max(1, ...presets.map((p) => p.total_bytes || 0));
+  const presets = st.presets || [{ id: "beauty", parent: "", label: "美女 / 人像写真", count: 0, total_bytes: 0 }];
+  const topPresets = presets.filter((p) => !p.parent);
+  const childrenByParent = new Map();
+  presets.forEach((p) => {
+    if (p.parent) {
+      if (!childrenByParent.has(p.parent)) childrenByParent.set(p.parent, []);
+      childrenByParent.get(p.parent).push(p);
+    }
+  });
+  const maxPresetBytes = Math.max(1, ...topPresets.map((p) => p.total_bytes || 0));
 
   container.innerHTML = `
     <div class="ai-status-card">
@@ -938,7 +946,7 @@ function renderAiSidebar(container) {
           : `<div style="display:flex;gap:8px;"><button class="btn btn-sm btn-secondary" id="btnAiStart" style="flex:1;" disabled>全部已建库 ✓</button></div>`
       }
     </div>
-    ${presets
+    ${topPresets
       .map((p) => {
         const barPct = p.total_bytes > 0 ? Math.max(4, Math.round((p.total_bytes / maxPresetBytes) * 100)) : 0;
         const iconMap = {
@@ -953,6 +961,18 @@ function renderAiSidebar(container) {
           scenery: ["景", "linear-gradient(135deg,#22c55e,#0284c7)"],
         };
         const [ico, bg] = iconMap[p.id] || ["AI", "#334155"];
+        const subs = childrenByParent.get(p.id) || [];
+        const subHtml = subs.length
+          ? `<div class="ai-sub-branches">${subs
+              .map(
+                (c) => `
+              <button type="button" class="ai-sub-chip ${!state.aiCustomQuery && state.aiPreset === c.id ? "active" : ""}" data-ai-preset="${escapeHtml(c.id)}" title="${escapeHtml(c.label)} · ${formatBytes(c.total_bytes || 0)}">
+                <span>${escapeHtml(c.label)}</span>
+                <span class="sub-cnt">${c.count || 0}</span>
+              </button>`
+              )
+              .join("")}</div>`
+          : "";
         return `
       <div class="group-item ${!state.aiCustomQuery && state.aiPreset === p.id ? "active" : ""}" data-ai-preset="${escapeHtml(p.id)}">
         <div class="group-avatar" style="display:flex;align-items:center;justify-content:center;background:${bg};font-weight:700;">${ico}</div>
@@ -965,7 +985,7 @@ function renderAiSidebar(container) {
           <div class="group-size">${formatBytes(p.total_bytes || 0)}</div>
           <div class="group-count">${p.count || 0} 项</div>
         </div>
-      </div>`;
+      </div>${subHtml}`;
       })
       .join("")}
   `;

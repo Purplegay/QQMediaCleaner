@@ -36,6 +36,67 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a low resolution emoticon sticker",
         ],
     },
+    "beauty_selfie": {
+        "parent": "beauty",
+        "label": "甜美自拍",
+        "positive": [
+            "a close-up smartphone selfie photo of a cute young Asian woman smiling",
+            "a casual indoor selfie of a pretty girl looking at camera",
+        ],
+        "negative": [
+            "a full body street fashion shot from far away",
+            "an anime illustration or cartoon",
+            "a computer screenshot of text or chat",
+            "a photo of a man or male selfie",
+            "a cosplay costume at convention",
+            "a photo of food, pet, or landscape",
+        ],
+    },
+    "beauty_fashion": {
+        "parent": "beauty",
+        "label": "街拍 / 穿搭",
+        "positive": [
+            "a full body street fashion photo of a stylish young woman wearing dress or outfit",
+            "outdoor lifestyle fashion photography of a pretty woman standing",
+        ],
+        "negative": [
+            "a close-up face selfie",
+            "a computer screenshot of text",
+            "an anime drawing",
+            "a photo of a man",
+            "a photo of food or pet",
+        ],
+    },
+    "beauty_cosplay": {
+        "parent": "beauty",
+        "label": "Cosplay / 古风JK",
+        "positive": [
+            "a real life cosplay photo of a young woman wearing anime costume or wig",
+            "a pretty Asian woman wearing traditional hanfu, kimono, or JK school uniform",
+        ],
+        "negative": [
+            "a 2D anime illustration drawing",
+            "a computer screenshot of text or UI",
+            "a photo of food, pet, or landscape",
+            "a photo of a man",
+            "a casual everyday T-shirt photo",
+        ],
+    },
+    "beauty_portrait": {
+        "parent": "beauty",
+        "label": "高清棚拍特写",
+        "positive": [
+            "professional studio portrait photography of a beautiful woman with bokeh background",
+            "high resolution beauty editorial closeup portrait of a female model",
+        ],
+        "negative": [
+            "a computer screenshot of text",
+            "an anime illustration",
+            "a funny internet meme",
+            "a photo of a man",
+            "a photo of food, pet, or video game",
+        ],
+    },
     "anime": {
         "label": "二次元 / 动漫插画",
         "positive": [
@@ -48,6 +109,47 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a computer screenshot of text or chat UI",
             "a photo of food or scenery",
             "a document or chart",
+        ],
+    },
+    "anime_girl": {
+        "parent": "anime",
+        "label": "精绘立绘 / 壁纸",
+        "positive": [
+            "high detail digital anime illustration wallpaper of a beautiful anime girl",
+            "gacha game character splash art illustration",
+        ],
+        "negative": [
+            "a real life photograph",
+            "a black and white manga comic page with speech bubbles",
+            "a simple chibi sticker or meme",
+            "a computer text screenshot",
+        ],
+    },
+    "anime_chibi": {
+        "parent": "anime",
+        "label": "Q版 / 萌系头像",
+        "positive": [
+            "a cute chibi anime sticker drawing with big head",
+            "a kawaii cartoon avatar icon illustration",
+        ],
+        "negative": [
+            "a real life photograph",
+            "a realistic landscape photo",
+            "a computer text document screenshot",
+            "a detailed full body anime wallpaper",
+        ],
+    },
+    "anime_manga": {
+        "parent": "anime",
+        "label": "漫画分镜 / 条漫",
+        "positive": [
+            "a black and white japanese manga comic page with panels and speech bubbles",
+            "a vertical comic strip webtoon panel with dialogue",
+        ],
+        "negative": [
+            "a real life photograph of a person",
+            "a colorful single anime wallpaper without panels",
+            "a photo of food or scenery",
         ],
     },
     "game": {
@@ -65,6 +167,32 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a photo of a cat or dog",
         ],
     },
+    "game_scoreboard": {
+        "parent": "game",
+        "label": "战绩结算 / 抽卡",
+        "positive": [
+            "a video game match result scoreboard, victory screen, or ranking table",
+            "a mobile gacha game pull result screen showing items or cards",
+        ],
+        "negative": [
+            "a real life photograph",
+            "a chat conversation screenshot",
+            "an open world scenery screenshot without tables",
+        ],
+    },
+    "game_scene": {
+        "parent": "game",
+        "label": "实机画面 / 场景",
+        "positive": [
+            "a 3D video game in-game gameplay action scene screenshot",
+            "a PC video game world environment screenshot",
+        ],
+        "negative": [
+            "a real life portrait photo",
+            "a text chat screenshot",
+            "a document or spreadsheet",
+        ],
+    },
     "meme": {
         "label": "梗图 / 沙雕表情包",
         "positive": [
@@ -79,6 +207,32 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a software code editor or document screenshot",
         ],
     },
+    "meme_panda": {
+        "parent": "meme",
+        "label": "熊猫头 / 简笔梗图",
+        "positive": [
+            "a black and white Chinese panda head reaction meme sticker with funny face",
+            "a simple white background stick figure cartoon meme",
+        ],
+        "negative": [
+            "a colorful real life photograph",
+            "a detailed anime illustration",
+            "a software UI screenshot",
+        ],
+    },
+    "meme_caption": {
+        "parent": "meme",
+        "label": "带字吐槽反应图",
+        "positive": [
+            "a funny reaction photo or animal picture with humorous caption text",
+            "a sarcastic internet meme image with subtitle text",
+        ],
+        "negative": [
+            "a clean portrait photograph without text",
+            "a natural landscape photo",
+            "a code editor screenshot",
+        ],
+    },
     "screenshot": {
         "label": "聊天截图 / 文字文档",
         "positive": [
@@ -90,6 +244,45 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a landscape nature photo",
             "a photo of food",
             "an anime character artwork",
+        ],
+    },
+    "screen_chat": {
+        "parent": "screenshot",
+        "label": "聊天记录截屏",
+        "positive": [
+            "a phone or desktop screenshot of WeChat or QQ chat message bubbles",
+            "an instant messaging conversation screenshot with avatars and text bubbles",
+        ],
+        "negative": [
+            "a real life photo of a person or scenery",
+            "a code editor or spreadsheet",
+            "a video game screenshot",
+        ],
+    },
+    "screen_code": {
+        "parent": "screenshot",
+        "label": "代码 / 工作界面",
+        "positive": [
+            "a computer screenshot of source code editor, terminal, IDE, or data table",
+            "a screenshot of a document, slide presentation, or webpage article",
+        ],
+        "negative": [
+            "a real life portrait photo",
+            "a chat bubble conversation screenshot",
+            "an anime illustration or meme",
+        ],
+    },
+    "screen_qr": {
+        "parent": "screenshot",
+        "label": "二维码 / 账单发票",
+        "positive": [
+            "a QR code image, payment scan code, or group invite QR code",
+            "a screenshot of an electronic receipt, invoice, or payment order",
+        ],
+        "negative": [
+            "a real life portrait photograph",
+            "a landscape photo",
+            "an anime illustration",
         ],
     },
     "life_people": {
@@ -118,6 +311,18 @@ PRESETS: dict[str, dict[str, Any]] = {
             "a photo of food",
             "a landscape without animals",
         ],
+    },
+    "pet_cat": {
+        "parent": "pet",
+        "label": "猫猫",
+        "positive": ["a cute photo of a cat or kitten"],
+        "negative": ["a photo of a dog", "a photo of a person", "a screenshot of text", "a photo of food"],
+    },
+    "pet_dog": {
+        "parent": "pet",
+        "label": "狗狗",
+        "positive": ["a cute photo of a dog or puppy"],
+        "negative": ["a photo of a cat", "a photo of a person", "a screenshot of text", "a photo of food"],
     },
     "food": {
         "label": "美食 / 餐饮",
@@ -486,7 +691,13 @@ class LocalAIClusterEngine:
 
         if not vecs_list or not self.is_model_ready():
             return [
-                {"id": k, "label": v["label"], "count": 0, "total_bytes": 0}
+                {
+                    "id": k,
+                    "parent": v.get("parent", ""),
+                    "label": v["label"],
+                    "count": 0,
+                    "total_bytes": 0,
+                }
                 for k, v in PRESETS.items()
             ]
 
@@ -505,12 +716,19 @@ class LocalAIClusterEngine:
                 mask = probs >= threshold
                 out.append({
                     "id": pid,
+                    "parent": spec.get("parent", ""),
                     "label": spec["label"],
                     "count": int(mask.sum()),
                     "total_bytes": int(sizes_arr[mask].sum()),
                 })
             except Exception:
-                out.append({"id": pid, "label": spec["label"], "count": 0, "total_bytes": 0})
+                out.append({
+                    "id": pid,
+                    "parent": spec.get("parent", ""),
+                    "label": spec["label"],
+                    "count": 0,
+                    "total_bytes": 0,
+                })
         return out
 
     def query(
