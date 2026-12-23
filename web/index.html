@@ -188,6 +188,7 @@
             <button class="btn btn-sm btn-primary" id="btnAiRunQuery">聚拢</button>
           </div>
           <div class="toolbar-right">
+            <button class="btn btn-sm btn-primary" id="btnAiFaceCluster" title="使用离线 ArcFace 人脸识别将当前命中按同一人物聚拢">👤 按人脸整合</button>
             <button class="btn btn-sm btn-secondary" id="btnAiSelectPage">全选本页</button>
             <button class="btn btn-sm btn-secondary" id="btnAiSelectAll">全选全部命中</button>
             <button class="btn btn-sm btn-warning" id="btnAiFavAll">★ 收藏当前命中</button>
@@ -630,7 +631,7 @@
   <div class="modal-backdrop hidden" id="favClusterModal">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <h2>🧩 收藏夹 AI 相似人物 / 风格子聚类</h2>
+        <h2 id="favClusterModalTitle">🧩 收藏夹 AI 相似人物 / 风格子聚类</h2>
         <button class="icon-btn" id="btnCloseFavCluster">✕</button>
       </div>
       <div class="modal-body">

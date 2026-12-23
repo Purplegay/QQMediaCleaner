@@ -554,6 +554,10 @@ function renderFavFolderBar() {
   const subClsBtn = $("btnFavSubClusters");
   if (subClsBtn) {
     subClsBtn.onclick = () => {
+      state.clusterContext = "favorites";
+      if ($("favClusterModalTitle")) {
+        $("favClusterModalTitle").textContent = "🧩 收藏夹 AI 相似人物 / 风格子聚类";
+      }
       $("favClusterModal").classList.remove("hidden");
       syncFavClusterThresholdOptions();
       loadFavSubClusters();
@@ -583,29 +587,41 @@ async function loadFavSubClusters() {
   const list = $("favClusterList");
   const mode = $("favClusterMode").value || "arcface";
   const th = $("favClusterThreshold").value || (mode === "arcface" ? "0.45" : "0.86");
+  const isAiCtx = state.clusterContext === "ai";
   $("favClusterSummary").textContent =
     mode === "arcface"
-      ? "正在用离线 ArcFace 模型检测人脸并按同一人聚拢（首次会缓存人脸特征）..."
-      : "正在使用 CLIP 向量聚拢相似画风与同套写真...";
+      ? `正在用离线 ArcFace 模型检测${isAiCtx ? "当前 AI 命中" : "收藏夹"}中的人脸并按同一人聚拢（首次会缓存人脸特征）...`
+      : `正在使用 CLIP 向量聚拢${isAiCtx ? "当前 AI 命中" : "收藏夹"}的相似画风与同套写真...`;
   list.innerHTML = "";
   try {
-    const qs = new URLSearchParams({
-      fav_folder: state.activeFavFolder || "all",
-      mode,
-      threshold: th,
-    });
-    const res = await apiGet(`/api/favorites/ai-subclusters?${qs.toString()}`);
+    let res;
+    if (isAiCtx) {
+      res = await apiPost("/api/ai/face-cluster", {
+        item_ids: state.allFilteredIds || [],
+        mode,
+        threshold: parseFloat(th),
+        max_items: 300,
+      });
+    } else {
+      const qs = new URLSearchParams({
+        fav_folder: state.activeFavFolder || "all",
+        mode,
+        threshold: th,
+      });
+      res = await apiGet(`/api/favorites/ai-subclusters?${qs.toString()}`);
+    }
     if (!res.clusters || !res.clusters.length) {
       $("favClusterSummary").textContent =
         mode === "arcface"
-          ? `已扫描 ${res.indexed_count || 0} 张收藏，未检测到可聚类的清晰人脸（可切换「CLIP 相似风格」模式）。`
-          : "当前收藏夹暂无可聚类的已建库图片（请先收藏几张并在「AI 聚拢」建库）。";
+          ? `已扫描 ${res.indexed_count || 0} 张图片，未检测到可聚类的清晰人脸（可切换「CLIP 相似风格」模式）。`
+          : "当前范围暂无可聚类的已建库图片。";
       list.innerHTML = `<div class="empty-hint">暂无子聚类结果</div>`;
       return;
     }
     const modeTag = res.mode === "arcface" ? `ArcFace 检出 ${res.face_count} 张人脸` : `CLIP 向量分析 ${res.indexed_count} 张`;
+    const capHint = res.capped ? `（共命中 ${res.total_candidates} 张，按当前排序优先分析前 ${res.analyzed_limit} 张）` : "";
     $("favClusterSummary").innerHTML =
-      `${modeTag} → 聚出 <strong>${res.cluster_count}</strong> 个子组（可一键保存为独立子收藏夹）`;
+      `${modeTag} → 聚出 <strong>${res.cluster_count}</strong> 个子组${capHint}`;
 
     list.innerHTML = res.clusters
       .map((cl) => {
@@ -625,7 +641,9 @@ async function loadFavSubClusters() {
                 <div class="muted" style="font-size:12px;">共 ${cl.count} 张 · ${formatBytes(cl.total_bytes)} · ${escapeHtml(cl.ai_sub_label)}</div>
               </div>
               <div class="session-actions">
+                <button class="btn btn-sm btn-secondary" data-fcl-select="${escapeHtml(cl.cluster_id)}">勾选本组</button>
                 <button class="btn btn-sm btn-primary" data-fcl-save="${escapeHtml(cl.cluster_id)}">存为独立收藏夹</button>
+                ${isAiCtx ? `<button class="btn btn-sm btn-danger-soft" data-fcl-recycle="${escapeHtml(cl.cluster_id)}">移入回收站</button>` : ""}
               </div>
             </div>
             <div class="session-thumbs">${thumbs}</div>
@@ -635,6 +653,17 @@ async function loadFavSubClusters() {
       .join("");
 
     const cMap = new Map(res.clusters.map((c) => [c.cluster_id, c]));
+    list.querySelectorAll("[data-fcl-select]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cl = cMap.get(btn.dataset.fclSelect);
+        if (!cl) return;
+        cl.item_ids.forEach((id) => state.selectedIds.add(id));
+        renderMediaGrid();
+        updateActionBar();
+        $("favClusterModal").classList.add("hidden");
+        showToast(`已勾选「${cl.suggested_name}」的 ${cl.item_ids.length} 张图片`);
+      });
+    });
     list.querySelectorAll("[data-fcl-save]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const cl = cMap.get(btn.dataset.fclSave);
@@ -642,10 +671,20 @@ async function loadFavSubClusters() {
         const name = window.prompt("请输入新子收藏夹名称：", cl.suggested_name);
         if (!name || !name.trim()) return;
         await toggleFavorite(cl.item_ids, true, name.trim());
-        state.activeFavFolder = name.trim();
-        renderFavFolderBar();
-        loadItems();
-        $("favClusterModal").classList.add("hidden");
+        if (!isAiCtx) {
+          state.activeFavFolder = name.trim();
+          renderFavFolderBar();
+          loadItems();
+          $("favClusterModal").classList.add("hidden");
+        }
+      });
+    });
+    list.querySelectorAll("[data-fcl-recycle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const cl = cMap.get(btn.dataset.fclRecycle);
+        if (!cl) return;
+        await performDelete(cl.item_ids, false);
+        loadFavSubClusters();
       });
     });
   } catch (err) {
@@ -2846,6 +2885,19 @@ function bindEvents() {
     renderMediaGrid();
     updateActionBar();
     showToast(`已选中全部 ${state.allFilteredIds.length} 个 AI 命中项`);
+  });
+  $("btnAiFaceCluster").addEventListener("click", () => {
+    if (!state.allFilteredIds.length) {
+      showToast("当前没有 AI 命中项可按人脸整合");
+      return;
+    }
+    state.clusterContext = "ai";
+    if ($("favClusterModalTitle")) {
+      $("favClusterModalTitle").textContent = "👤 AI 整理 · 按相似人脸 / 风格整合";
+    }
+    $("favClusterModal").classList.remove("hidden");
+    syncFavClusterThresholdOptions();
+    loadFavSubClusters();
   });
   $("btnAiFavAll").addEventListener("click", () => {
     if (!state.allFilteredIds.length) {

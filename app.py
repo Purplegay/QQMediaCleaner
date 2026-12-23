@@ -1622,6 +1622,40 @@ def make_handler(state: AppState):
                     self._send_json({"error": str(exc)}, status=500)
                 return
 
+            if path == "/api/ai/face-cluster":
+                item_ids = body.get("item_ids") or []
+                mode = str(body.get("mode") or "arcface")
+                default_th = 0.45 if mode == "arcface" else 0.86
+                threshold = max(0.25, min(0.96, float(body.get("threshold", default_th) or default_th)))
+                max_items = max(20, min(600, int(body.get("max_items", 300) or 300)))
+                if not isinstance(item_ids, list) or not item_ids:
+                    self._send_json({"error": "当前没有可整合的图片"}, status=400)
+                    return
+                with state.lock:
+                    acc_dir = state.account_dir
+                    target_items = []
+                    for iid in item_ids:
+                        it = state.item_by_id.get(str(iid))
+                        if it and not it.get("is_video_file"):
+                            target_items.append(it)
+                total_candidates = len(target_items)
+                capped = total_candidates > max_items
+                if capped:
+                    target_items = target_items[:max_items]
+                try:
+                    if mode == "arcface" and state.face_engine.is_model_ready():
+                        res = state.face_engine.cluster_faces(acc_dir, target_items, threshold=threshold)
+                    else:
+                        res = state.ai_engine.cluster_favorites_subgroups(target_items, threshold=threshold)
+                        res["mode"] = "clip"
+                    res["total_candidates"] = total_candidates
+                    res["analyzed_limit"] = max_items
+                    res["capped"] = capped
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
+                return
+
             if path == "/api/dislike":
                 item_ids = body.get("item_ids") or []
                 dislike = bool(body.get("dislike", True))
