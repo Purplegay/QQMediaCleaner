@@ -1150,6 +1150,7 @@ async function loadTrashList() {
             <button class="btn btn-danger" id="btnTrashPrevDel">✕ 彻底删除</button>
           </div>
         `;
+        updatePreviewSelection();
         $("btnTrashPrevRestore").onclick = async () => {
           await restoreTrash([entry.trash_id]);
           $("previewModal").classList.add("hidden");
@@ -2138,7 +2139,14 @@ function renderPagination(total, page, pageSize, isAppended = false) {
   $("btnNextPage").disabled = page >= totalPages;
 }
 
+function updatePreviewSelection() {
+  const count = state.selectedIds.size;
+  $("previewSelectedCount").textContent = String(count);
+  $("previewSelection").classList.toggle("hidden", !count || !$("btnPreviewDelete"));
+}
+
 function updateActionBar() {
+  updatePreviewSelection();
   const count = state.selectedIds.size;
   const bar = $("actionBar");
   if (count === 0) {
@@ -2401,6 +2409,7 @@ function openPreview(item, listContext = null) {
       showToast(e.message);
     }
   };
+  updatePreviewSelection();
   $("btnPreviewDelete").onclick = async () => {
     await performDelete([item.id], false, item);
     $("previewModal").classList.add("hidden");
@@ -3748,6 +3757,7 @@ function bindEvents() {
   });
   $("btnClearSelect").addEventListener("click", clearSelection);
   $("btnCancelSelection").addEventListener("click", clearSelection);
+  $("btnPreviewCancelSelection").addEventListener("click", clearSelection);
   $("btnAiClearSelect").addEventListener("click", clearSelection);
 
   // Pagination

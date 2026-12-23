@@ -587,7 +587,7 @@ body {
 .hover-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 75;
+  z-index: 38; /* 悬停预览不能遮住底部选择栏 */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1679,11 +1679,28 @@ body {
 }
 
 /* Preview Lightbox */
+#previewTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#previewModal .modal {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 40px);
+}
+
+#previewModal .modal-header,
+#previewSelection {
+  flex-shrink: 0;
+}
+
 .preview-layout {
   display: grid;
   grid-template-columns: 1fr 280px;
-  min-height: 460px;
-  max-height: 75vh;
+  height: 75vh;
+  min-height: 0;
 }
 
 .preview-stage-wrap {
