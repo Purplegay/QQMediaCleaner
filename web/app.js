@@ -51,6 +51,10 @@ const state = {
   recMinKb: "100",
   recPage: 1,
   recItems: [],
+  simPage: 1,
+  simThreshold: "0.95",
+  simRedundantIds: [],
+  simGroups: [],
   hoverTimer: null,
   incrementalTimer: null,
   expandedAiParents: new Set(["beauty"]),
@@ -699,6 +703,18 @@ function renderGroupList() {
   }
   if (state.sidebarMode === "ai") {
     renderAiSidebar(container);
+    return;
+  }
+  if (state.sidebarMode === "similar") {
+    container.innerHTML = `
+      <div class="empty-hint" style="text-align:left;line-height:1.7;">
+        <strong style="color:#f1f5f9;">视觉相似图检查（默认保留高清）</strong><br/>
+        基于已建库的 CLIP 512 维视觉向量，找出原图与微信/QQ 转发压缩版、轻微裁剪或连拍相似图。<br/>
+        • <span style="color:#6ee7b7;font-weight:700;">绿框「保留」</span>：自动优先保留已收藏 / 原图 / 体积最大的高清版本<br/>
+        • <span style="color:#fca5a5;font-weight:700;">红框「待删」</span>：低清压缩副本，可单组或一键移入内置回收站<br/>
+        • 如需改留另一张，点击卡片下方「改留这张」即可切换
+      </div>
+    `;
     return;
   }
   if (state.sidebarMode === "session") {
@@ -1450,6 +1466,8 @@ async function performDelete(ids, permanent) {
     applySummary(res.state);
     if (state.sidebarMode === "ai") {
       await refreshAiStatus(true);
+    } else if (state.sidebarMode === "similar") {
+      await loadSimilarGroups();
     } else if (state.sidebarMode === "discover") {
       await loadDiscoverFeed();
     } else if (state.sidebarMode === "session") {
@@ -1475,15 +1493,18 @@ function switchSidebarMode(mode) {
   const isSession = mode === "session";
   const isAi = mode === "ai";
   const isDiscover = mode === "discover";
+  const isSimilar = mode === "similar";
   $("groupTypeTabs").classList.toggle("hidden", mode !== "source");
-  $("groupSearchInput").classList.toggle("hidden", isSession || isAi || isDiscover);
-  document.querySelector(".main-panel > .toolbar").classList.toggle("hidden", isSession || isAi || isDiscover);
+  $("groupSearchInput").classList.toggle("hidden", isSession || isAi || isDiscover || isSimilar);
+  document.querySelector(".main-panel > .toolbar").classList.toggle("hidden", isSession || isAi || isDiscover || isSimilar);
   $("aiToolbar").classList.toggle("hidden", !isAi);
+  $("similarToolbar").classList.toggle("hidden", !isSimilar);
   $("recToolbar").classList.toggle("hidden", !isDiscover);
-  $("activeGroupBar").classList.toggle("hidden", isSession || isDiscover);
-  $("mediaGrid").classList.toggle("hidden", isSession || isDiscover);
+  $("activeGroupBar").classList.toggle("hidden", isSession || isDiscover || isSimilar);
+  $("mediaGrid").classList.toggle("hidden", isSession || isDiscover || isSimilar);
   $("sessionToolbar").classList.toggle("hidden", !isSession);
   $("sessionList").classList.toggle("hidden", !isSession);
+  $("similarList").classList.toggle("hidden", !isSimilar);
   $("recMasonryWrap").classList.toggle("hidden", !isDiscover);
   if (!isAi && state.aiPollTimer) {
     clearInterval(state.aiPollTimer);
@@ -1494,6 +1515,11 @@ function switchSidebarMode(mode) {
     renderFavFolderBar();
     renderGroupList();
     loadSessions();
+  } else if (isSimilar) {
+    state.simPage = 1;
+    renderFavFolderBar();
+    renderGroupList();
+    loadSimilarGroups();
   } else if (isDiscover) {
     state.recPage = 1;
     renderFavFolderBar();
@@ -1523,6 +1549,137 @@ function switchSidebarMode(mode) {
     renderGroupList();
     loadItems();
   }
+}
+
+async function loadSimilarGroups() {
+  const list = $("similarList");
+  $("simMetaInfo").textContent = "正在比对全库视觉向量，请稍候...";
+  list.innerHTML = `<div class="empty-hint">正在使用 CLIP 向量比对全库相似图...</div>`;
+  try {
+    const qs = new URLSearchParams({
+      threshold: state.simThreshold,
+      hide_video_thumbs: state.hideVideoThumbs ? "1" : "0",
+      page: String(state.simPage),
+      page_size: "20",
+    });
+    const data = await apiGet(`/api/ai/similar?${qs.toString()}`);
+    state.simRedundantIds = data.redundant_ids || [];
+    state.simGroups = data.groups || [];
+
+    if (data.indexed_count < 2) {
+      $("simMetaInfo").textContent = "尚未完成 AI 建库";
+      list.innerHTML = `<div class="empty-hint">请先在左侧「AI 聚拢」完成图片建库，即可进行视觉相似图检查。</div>`;
+      renderPagination(0, 1, 20);
+      return;
+    }
+    if (!data.group_count) {
+      $("simMetaInfo").textContent = `已比对 ${data.indexed_count} 张图 · 未发现相似度 ≥ ${Math.round(data.threshold * 100)}% 的相似图`;
+      list.innerHTML = `<div class="empty-hint">当前阈值下没有发现相似图，可适当调低相似度阈值（如 92%）。</div>`;
+      renderPagination(0, 1, 20);
+      return;
+    }
+
+    $("simMetaInfo").innerHTML =
+      `发现 <strong>${data.group_count}</strong> 组相似图 · 默认保留高清，可清理低清副本 <strong>${data.redundant_count}</strong> 张（释放 <strong>${formatBytes(data.redundant_bytes)}</strong>）`;
+
+    renderSimilarGroupCards();
+    renderPagination(data.group_count, data.page, data.page_size);
+  } catch (err) {
+    $("simMetaInfo").textContent = `相似图分析失败：${err.message}`;
+  }
+}
+
+function renderSimilarGroupCards() {
+  const list = $("similarList");
+  list.innerHTML = state.simGroups
+    .map((g) => {
+      const membersHtml = g.members
+        .map((m) => {
+          const badge = m.is_keep
+            ? `<span class="badge badge-remark" style="position:absolute;top:6px;left:6px;z-index:2;">✓ 保留高清</span>`
+            : `<span class="badge" style="position:absolute;top:6px;left:6px;z-index:2;background:rgba(239,68,68,0.88);color:#fff;">待删 · ${m.sim_pct}%</span>`;
+          return `
+            <div class="sim-member ${m.is_keep ? "is-keep" : "is-remove"}">
+              <div class="sim-member-thumb" data-sim-preview="${escapeHtml(m.id)}" data-sim-gid="${escapeHtml(g.group_id)}">
+                ${badge}
+                <span class="media-size-tag">${formatBytes(m.total_size)}</span>
+                ${renderThumbMedia(m)}
+              </div>
+              <div class="sim-member-foot">
+                <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.month)} · ${escapeHtml(m.quality.toUpperCase())}${m.is_favorite ? " · ★" : ""}</div>
+                ${
+                  m.is_keep
+                    ? `<span style="color:#6ee7b7;font-weight:600;">当前保留版本</span>`
+                    : `<button type="button" class="btn btn-sm btn-ghost" style="padding:3px 6px;font-size:11px;" data-sim-switch-keep="${escapeHtml(g.group_id)}" data-sim-mid="${escapeHtml(m.id)}">改留这张</button>`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      return `
+        <div class="session-card">
+          <div class="session-card-head">
+            <div>
+              <div class="session-title">相似图组（共 ${g.count} 张）</div>
+              <div class="muted" style="font-size:12px;margin-top:2px;">清理其余 ${g.remove_ids.length} 张低清副本预计释放 <strong>${formatBytes(g.save_bytes)}</strong></div>
+            </div>
+            <div class="session-actions">
+              <button class="btn btn-sm btn-danger-soft" data-sim-recycle-grp="${escapeHtml(g.group_id)}">清理本组低清（回收站）</button>
+              <button class="btn btn-sm btn-danger" data-sim-delete-grp="${escapeHtml(g.group_id)}">本组彻底删除</button>
+            </div>
+          </div>
+          <div class="sim-member-grid">${membersHtml}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const gMap = new Map(state.simGroups.map((g) => [g.group_id, g]));
+
+  list.querySelectorAll("[data-sim-switch-keep]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const g = gMap.get(btn.dataset.simSwitchKeep);
+      const newKeepId = btn.dataset.simMid;
+      if (!g) return;
+      g.keep_id = newKeepId;
+      g.members.forEach((m) => {
+        m.is_keep = m.id === newKeepId;
+      });
+      g.remove_ids = g.members.filter((m) => !m.is_keep).map((m) => m.id);
+      g.save_bytes = g.members.filter((m) => !m.is_keep).reduce((a, b) => a + (b.total_size || 0), 0);
+      renderSimilarGroupCards();
+    });
+  });
+
+  list.querySelectorAll("[data-sim-preview]").forEach((box) => {
+    box.addEventListener("click", () => {
+      const g = gMap.get(box.dataset.simGid);
+      const m = g?.members.find((x) => x.id === box.dataset.simPreview);
+      if (m) {
+        openPreview({ ...m, source_id: "unassigned", source_name: "相似图高清对比", path: "", linked_thumbs: [] });
+      }
+    });
+  });
+
+  list.querySelectorAll("[data-sim-recycle-grp]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const g = gMap.get(btn.dataset.simRecycleGrp);
+      if (g && g.remove_ids.length) {
+        await performDelete(g.remove_ids, false);
+      }
+    });
+  });
+
+  list.querySelectorAll("[data-sim-delete-grp]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const g = gMap.get(btn.dataset.simDeleteGrp);
+      if (g && g.remove_ids.length) {
+        await performDelete(g.remove_ids, true);
+      }
+    });
+  });
 }
 
 async function loadDiscoverFeed() {
@@ -2160,6 +2317,11 @@ function bindEvents() {
         state.sessionPage--;
         loadSessions();
       }
+    } else if (state.sidebarMode === "similar") {
+      if (state.simPage > 1) {
+        state.simPage--;
+        loadSimilarGroups();
+      }
     } else if (state.sidebarMode === "discover") {
       if (state.recPage > 1) {
         state.recPage--;
@@ -2179,6 +2341,9 @@ function bindEvents() {
     if (state.sidebarMode === "session") {
       state.sessionPage++;
       loadSessions();
+    } else if (state.sidebarMode === "similar") {
+      state.simPage++;
+      loadSimilarGroups();
     } else if (state.sidebarMode === "discover") {
       state.recPage++;
       loadDiscoverFeed();
@@ -2280,6 +2445,25 @@ function bindEvents() {
   $("btnDeletePermanent").addEventListener("click", () =>
     performDelete([...state.selectedIds], true)
   );
+
+  // Similar image checker events
+  $("simThreshold").addEventListener("change", (e) => {
+    state.simThreshold = e.target.value;
+    state.simPage = 1;
+    loadSimilarGroups();
+  });
+  $("btnSimRefresh").addEventListener("click", () => {
+    state.simPage = 1;
+    loadSimilarGroups();
+  });
+  $("btnSimRecycleAll").addEventListener("click", async () => {
+    if (!state.simRedundantIds.length) return;
+    await performDelete(state.simRedundantIds, false);
+  });
+  $("btnSimDeleteAll").addEventListener("click", async () => {
+    if (!state.simRedundantIds.length) return;
+    await performDelete(state.simRedundantIds, true);
+  });
 
   // Topbar Discover Feed, My Favorites & Built-in Trash Bin
   $("btnDiscoverFeed").addEventListener("click", () => switchSidebarMode("discover"));

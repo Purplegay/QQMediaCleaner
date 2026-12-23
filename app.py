@@ -1274,6 +1274,31 @@ def make_handler(state: AppState):
                     self._send_json({"error": str(exc)}, status=500)
                 return
 
+            if path == "/api/ai/similar":
+                threshold = max(0.80, min(0.995, float((qs.get("threshold") or ["0.95"])[0] or 0.95)))
+                hide_vt = (qs.get("hide_video_thumbs") or ["1"])[0] == "1"
+                page = max(1, int((qs.get("page") or ["1"])[0] or 1))
+                page_size = min(50, max(5, int((qs.get("page_size") or ["20"])[0] or 20)))
+                with state.lock:
+                    items_ref = [
+                        it
+                        for it in state.items
+                        if not hide_vt or it.get("media_type") != "video" or it.get("is_video_file", True)
+                    ]
+                    favs = set(state.favorites.keys())
+                try:
+                    res = state.ai_engine.find_similar_groups(
+                        items=items_ref,
+                        favorites=favs,
+                        threshold=threshold,
+                        page=page,
+                        page_size=page_size,
+                    )
+                    self._send_json(res)
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, status=500)
+                return
+
             if path == "/api/media":
                 item_id = (qs.get("id") or [""])[0]
                 variant = (qs.get("variant") or ["ori"])[0]

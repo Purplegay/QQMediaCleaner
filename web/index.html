@@ -66,6 +66,7 @@
           <div class="view-mode-switch" id="sidebarModeTabs">
             <button class="mode-btn active" data-mode="source">好友/群</button>
             <button class="mode-btn" data-mode="ai">AI 聚拢</button>
+            <button class="mode-btn" data-mode="similar">相似图</button>
             <button class="mode-btn" data-mode="feature">智能特征</button>
             <button class="mode-btn" data-mode="session">连发会话</button>
             <button class="mode-btn" data-mode="month">按月份</button>
@@ -223,6 +224,24 @@
           </div>
         </div>
 
+        <!-- 相似图检查（默认保留高清）控制条 -->
+        <div class="toolbar hidden" id="similarToolbar">
+          <div class="toolbar-left">
+            <select id="simThreshold" class="select">
+              <option value="0.97">相似度 ≥ 97%（几乎完全同图）</option>
+              <option value="0.95" selected>相似度 ≥ 95%（推荐：原图与压缩图）</option>
+              <option value="0.92">相似度 ≥ 92%（宽松相似）</option>
+              <option value="0.88">相似度 ≥ 88%（连拍 / 同场景）</option>
+            </select>
+            <button class="btn btn-sm btn-primary" id="btnSimRefresh">重新比对</button>
+            <span class="muted" id="simMetaInfo">等待分析相似图...</span>
+          </div>
+          <div class="toolbar-right">
+            <button class="btn btn-sm btn-danger-soft" id="btnSimRecycleAll">全部低清副本移入回收站</button>
+            <button class="btn btn-sm btn-danger" id="btnSimDeleteAll">全部低清副本彻底删除</button>
+          </div>
+        </div>
+
         <!-- 猜你喜欢（Ins / 花瓣瀑布流）控制条 -->
         <div class="toolbar hidden" id="recToolbar">
           <div class="toolbar-left">
@@ -256,6 +275,9 @@
 
         <!-- 连发会话卡片列表 -->
         <div class="session-list hidden" id="sessionList"></div>
+
+        <!-- 相似图分组卡片列表 -->
+        <div class="session-list hidden" id="similarList"></div>
 
         <!-- Ins / 花瓣瀑布流推荐画廊 -->
         <div class="masonry-wrap hidden" id="recMasonryWrap">

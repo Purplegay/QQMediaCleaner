@@ -1163,3 +1163,142 @@ class LocalAIClusterEngine:
             "page_size": page_size,
             "items": page_items,
         }
+
+    def find_similar_groups(
+        self,
+        items: list[dict[str, Any]],
+        favorites: set[str] | None = None,
+        threshold: float = 0.95,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        """Find visually similar image groups via blockwise CLIP cosine similarity + Union-Find.
+        Automatically keeps the highest-quality copy (favorited > Ori > largest size > newest).
+        """
+        fav_set = favorites or set()
+        with self.lock:
+            cand_items: list[dict[str, Any]] = []
+            vecs_list: list[np.ndarray] = []
+            seen_ids: set[str] = set()
+            for it in items:
+                iid = it.get("id", "")
+                mk = it.get("media_key", "")
+                if not iid or iid in seen_ids:
+                    continue
+                vec = self._embeddings.get(mk)
+                if vec is None:
+                    continue
+                seen_ids.add(iid)
+                cand_items.append(it)
+                vecs_list.append(vec)
+
+        n = len(vecs_list)
+        if n < 2:
+            return {
+                "threshold": threshold,
+                "indexed_count": n,
+                "group_count": 0,
+                "redundant_count": 0,
+                "redundant_bytes": 0,
+                "redundant_ids": [],
+                "page": page,
+                "page_size": page_size,
+                "groups": [],
+            }
+
+        mat = np.stack(vecs_list, axis=0).astype(np.float32)  # [N, 512]
+        parent = list(range(n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a: int, b: int) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        # Blockwise matrix multiplication to keep memory low and leverage BLAS speed
+        block = 512
+        for i in range(0, n, block):
+            end_i = min(n, i + block)
+            sims = mat[i:end_i] @ mat[i:].T  # [B, N - i]
+            rows, cols = np.where(sims >= threshold)
+            for r, c in zip(rows.tolist(), cols.tolist()):
+                gi = i + r
+                gj = i + c
+                if gj > gi:
+                    union(gi, gj)
+
+        clusters: dict[int, list[int]] = {}
+        for idx in range(n):
+            root = find(idx)
+            clusters.setdefault(root, []).append(idx)
+
+        def hd_keep_key(it: dict[str, Any]) -> tuple[Any, ...]:
+            is_fav = 1 if it.get("media_key") in fav_set else 0
+            is_ori = 1 if it.get("quality") == "ori" else 0
+            return (is_fav, is_ori, int(it.get("size", 0)), int(it.get("total_size", 0)), float(it.get("mtime", 0.0)))
+
+        groups: list[dict[str, Any]] = []
+        all_redundant_ids: list[str] = []
+        total_redundant_bytes = 0
+
+        for idxs in clusters.values():
+            if len(idxs) < 2:
+                continue
+            # Cap extreme mega-clusters (e.g. blank images) to keep UI clean
+            grp_items = [cand_items[k] for k in idxs]
+            grp_items.sort(key=hd_keep_key, reverse=True)
+            keep_it = grp_items[0]
+            remove_its = grp_items[1:]
+            # Compute average similarity of removed items to the kept HD master
+            keep_vec = self._embeddings[keep_it["media_key"]].astype(np.float32)
+            save_bytes = sum(int(x.get("total_size", x.get("size", 0))) for x in remove_its)
+            total_redundant_bytes += save_bytes
+            all_redundant_ids.extend(x["id"] for x in remove_its)
+
+            members = []
+            for rank, x in enumerate(grp_items[:16]):
+                xv = self._embeddings[x["media_key"]].astype(np.float32)
+                sim_pct = round(float(np.clip(np.dot(keep_vec, xv), 0.0, 1.0)) * 100.0, 1)
+                members.append({
+                    "id": x["id"],
+                    "media_key": x["media_key"],
+                    "filename": x["filename"],
+                    "month": x.get("month", ""),
+                    "quality": x.get("quality", "ori"),
+                    "size": x.get("size", 0),
+                    "total_size": x.get("total_size", 0),
+                    "media_type": x.get("media_type", "image"),
+                    "is_video_file": bool(x.get("is_video_file", False)),
+                    "has_thumb": bool(x.get("thumb_path")),
+                    "is_favorite": x.get("media_key") in fav_set,
+                    "is_keep": rank == 0,
+                    "sim_pct": sim_pct,
+                })
+
+            groups.append({
+                "group_id": f"sim_{keep_it['id']}",
+                "count": len(grp_items),
+                "save_bytes": save_bytes,
+                "keep_id": keep_it["id"],
+                "remove_ids": [x["id"] for x in remove_its],
+                "members": members,
+            })
+
+        groups.sort(key=lambda g: (g["save_bytes"], g["count"]), reverse=True)
+        start = (page - 1) * page_size
+        return {
+            "threshold": threshold,
+            "indexed_count": n,
+            "group_count": len(groups),
+            "redundant_count": len(all_redundant_ids),
+            "redundant_bytes": total_redundant_bytes,
+            "redundant_ids": all_redundant_ids,
+            "page": page,
+            "page_size": page_size,
+            "groups": groups[start : start + page_size],
+        }

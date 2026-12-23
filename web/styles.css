@@ -1116,6 +1116,53 @@ body {
   flex-wrap: wrap;
 }
 
+.sim-member-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+  gap: 10px;
+}
+
+.sim-member {
+  background: var(--bg);
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.sim-member.is-keep {
+  border-color: #10b981;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.28);
+}
+
+.sim-member.is-remove {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.sim-member-thumb {
+  position: relative;
+  height: 118px;
+  background: #020617;
+  cursor: pointer;
+}
+
+.sim-member-thumb img,
+.sim-member-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sim-member-foot {
+  padding: 6px 8px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .session-thumbs {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
