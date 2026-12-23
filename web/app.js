@@ -42,7 +42,7 @@ const state = {
   skipFavoritesOnDelete: true,
   gridDensity: "normal",
   aiExpandAll: false,
-  hideVideoThumbs: false,
+  hideVideoThumbs: true,
   autoIncrementalAi: true,
   infiniteScroll: true,
   autoClassifyOnFav: true,
@@ -291,7 +291,7 @@ async function init() {
     state.accounts = accData.accounts || [];
     populateAccountsSelect();
 
-    const cur = await apiGet("/api/state");
+    const cur = await apiGet(`/api/state?hide_video_thumbs=${state.hideVideoThumbs ? "1" : "0"}`);
     if (cur.account_dir) {
       applySummary(cur);
       if (state.sidebarMode !== "feature") {
@@ -3025,16 +3025,32 @@ function bindEvents() {
     renderFavFolderBar();
     reloadFromFirst();
   });
-  const onToggleHideVideoThumbs = (checked) => {
+  const onToggleHideVideoThumbs = async (checked) => {
     state.hideVideoThumbs = checked;
     savePrefs({ hide_video_thumbs: checked });
     syncSettingsUI();
     state.page = 1;
     state.sessionPage = 1;
+    state.simPage = 1;
+    state.recPage = 1;
+    try {
+      const cur = await apiGet(`/api/state?hide_video_thumbs=${checked ? "1" : "0"}`);
+      if (cur && cur.account_dir) {
+        applySummary(cur, {
+          skipSidebarRender: state.sidebarMode === "ai" || state.sidebarMode === "similar" || state.sidebarMode === "discover",
+        });
+      }
+    } catch {
+      // non-fatal
+    }
     if (state.sidebarMode === "ai") {
       refreshAiStatus(true);
     } else if (state.sidebarMode === "session") {
       loadSessions();
+    } else if (state.sidebarMode === "similar") {
+      loadSimilarGroups();
+    } else if (state.sidebarMode === "discover") {
+      loadDiscoverFeed();
     } else {
       loadItems();
     }

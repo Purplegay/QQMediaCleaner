@@ -140,8 +140,34 @@ class AppState:
 
         return self.summary()
 
-    def summary(self) -> dict[str, Any]:
+    def summary(self, hide_video_thumbs: bool = False) -> dict[str, Any]:
         with self.lock:
+            stats_out = self.stats
+            month_stats_out = self.month_stats
+            if hide_video_thumbs and self.items:
+                vis = [
+                    it
+                    for it in self.items
+                    if it.get("media_type") != "video" or it.get("is_video_file", True)
+                ]
+                stats_out = {
+                    "item_count": len(vis),
+                    "file_count": sum(1 + len(it.get("linked_thumbs", [])) for it in vis),
+                    "total_bytes": sum(int(it.get("total_size", it.get("size", 0))) for it in vis),
+                    "image_count": sum(1 for it in vis if it.get("media_type") == "image"),
+                    "video_count": sum(1 for it in vis if it.get("media_type") == "video"),
+                }
+                m_map: dict[str, dict[str, Any]] = {}
+                for it in vis:
+                    m = it.get("month") or "unknown"
+                    b = m_map.setdefault(m, {"month": m, "count": 0, "image_count": 0, "video_count": 0, "total_bytes": 0})
+                    b["count"] += 1
+                    if it.get("media_type") == "video":
+                        b["video_count"] += 1
+                    else:
+                        b["image_count"] += 1
+                    b["total_bytes"] += int(it.get("total_size", it.get("size", 0)))
+                month_stats_out = sorted(m_map.values(), key=lambda x: x["month"], reverse=True)
             return {
                 "account_dir": self.account_dir,
                 "nt_data_dir": self.nt_data_dir,
@@ -156,10 +182,10 @@ class AppState:
                 "dismissed_count": len(self.dismissed),
                 "fav_folders": self._compute_fav_folder_stats_locked(),
                 "trash_summary": self.trash_vault.summary(self.account_dir) if self.account_dir else {"count": 0, "total_bytes": 0},
-                "stats": self.stats,
+                "stats": stats_out,
                 "groups": self.groups,
                 "months": self.months,
-                "month_stats": self.month_stats,
+                "month_stats": month_stats_out,
                 "feature_groups": self.feature_groups,
                 "diagnostics": self.diagnostics,
             }
@@ -1251,7 +1277,8 @@ def make_handler(state: AppState):
                 return
 
             if path == "/api/state":
-                self._send_json(state.summary())
+                hide_vt = (qs.get("hide_video_thumbs") or ["0"])[0] == "1"
+                self._send_json(state.summary(hide_video_thumbs=hide_vt))
                 return
 
             if path == "/api/items":
