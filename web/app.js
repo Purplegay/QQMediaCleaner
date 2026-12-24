@@ -1066,8 +1066,8 @@ async function autoPurgeExpiredTrash() {
   try {
     const res = await apiPost("/api/trash/purge-expired", { expire_days: state.trashExpireDays });
     if (res.state) updateTrashBadge(res.state.trash_summary);
-    if (res.purged_count > 0) {
-      showToast(`已自动清理 ${res.purged_count} 个超过 ${state.trashExpireDays} 天的回收站文件，释放 ${formatBytes(res.freed_bytes)}`);
+    if (res.purged_count > 0 || res.errors?.length) {
+      showToast(cleanupResult(res, res.purged_count && `已自动清理 ${res.purged_count} 个过期回收站文件，释放 ${formatBytes(res.freed_bytes)}`));
     }
   } catch {
     // ignore
@@ -1134,6 +1134,10 @@ async function loadTrashList() {
       box.addEventListener("click", () => {
         const entry = state.trashEntries.find((x) => x.trash_id === box.dataset.trashPreview);
         if (!entry) return;
+        state.previewList = [];
+        $("btnPreviewPrev").classList.add("hidden");
+        $("btnPreviewNext").classList.add("hidden");
+        $("previewZoomBar").classList.add("hidden");
         const stage = $("previewStage");
         const url = `/api/trash/media?id=${encodeURIComponent(entry.trash_id)}&variant=ori`;
         $("previewTitle").textContent = `♻ 回收站预览 · ${entry.filename}`;
@@ -1156,8 +1160,7 @@ async function loadTrashList() {
           $("previewModal").classList.add("hidden");
         };
         $("btnTrashPrevDel").onclick = async () => {
-          await deleteTrashPermanent([entry.trash_id], false);
-          $("previewModal").classList.add("hidden");
+          if (await deleteTrashPermanent([entry.trash_id], false)) closeDeletedPreview();
         };
         $("previewModal").classList.remove("hidden");
       });
@@ -1189,6 +1192,27 @@ async function restoreTrash(trashIds) {
   }
 }
 
+function cleanupResult(res, success) {
+  const errors = res.errors || [];
+  const skipped = res.skipped || [];
+  const messages = success ? [success] : [];
+  if (errors.length) {
+    const reason = errors[0].reason || "";
+    const hint = /WinError (32|33)\b/.test(reason)
+      ? "文件被占用，请关闭其他播放器或聊天软件中的预览后重试"
+      : /WinError 5\b|Errno 13\b/.test(reason)
+        ? "没有操作权限，请检查文件权限或只读属性"
+        : reason.split(": '")[0] || "请稍后重试";
+    messages.push(`${errors.length} 个文件处理失败，${hint}`);
+  }
+  if (skipped.length) messages.push(`有 ${skipped.length} 个文件跳过，${skipped[0].reason}`);
+  if (res.missing_count) messages.push(`${res.missing_count} 项已不在列表，请重新扫描`);
+  if (res.skipped_favorites) messages.push(`收藏保护已跳过 ${res.skipped_favorites} 项`);
+  if (res.dislike_warning) messages.push(res.dislike_warning);
+  else if (res.dislikes_added) messages.push(`新增 ${res.dislikes_added} 项不喜欢`);
+  return messages.join(" · ") || "没有文件被清理，请刷新后重试";
+}
+
 async function deleteTrashPermanent(trashIds, deleteAll) {
   const msg = deleteAll
     ? "确定要【清空回收站】并彻底物理删除全部文件吗？此操作不可恢复！"
@@ -1197,8 +1221,9 @@ async function deleteTrashPermanent(trashIds, deleteAll) {
   try {
     const res = await apiPost("/api/trash/delete", { trash_ids: trashIds, all: deleteAll });
     if (res.state) applySummary(res.state);
-    showToast(`已彻底删除 ${res.deleted_count} 项，释放 ${formatBytes(res.freed_bytes)}`);
+    showToast(cleanupResult(res, res.deleted_count && `已彻底删除 ${res.deleted_count} 项，释放 ${formatBytes(res.freed_bytes)}`));
     await loadTrashList();
+    return res.deleted_count > 0;
   } catch (err) {
     showToast(`彻底删除失败：${err.message}`);
   }
@@ -2478,15 +2503,18 @@ function openPreview(item, listContext = null) {
   };
   updatePreviewSelection();
   $("btnPreviewDelete").onclick = async () => {
-    await performDelete([item.id], false, item);
-    $("previewModal").classList.add("hidden");
+    if (await performDelete([item.id], false, item)) closeDeletedPreview();
   };
   $("btnPreviewPermanent").onclick = async () => {
-    await performDelete([item.id], true, item);
-    $("previewModal").classList.add("hidden");
+    if (await performDelete([item.id], true, item)) closeDeletedPreview();
   };
 
   $("previewModal").classList.remove("hidden");
+}
+
+function closeDeletedPreview() {
+  $("previewStage").replaceChildren();
+  $("previewModal").classList.add("hidden");
 }
 
 function navigatePreview(delta) {
@@ -2644,14 +2672,18 @@ async function toggleFavorite(itemIds, favorite, folder = null, item = null) {
   }
 }
 
-async function performDelete(ids, permanent, item = null) {
-  if (!ids.length) return;
-  if (!item && ids.some(id => state.favOwners.has(id))) {
+async function performDelete(ids, permanent, item = null, notices = null) {
+  if (!ids.length) return false;
+  if (!item && ids.some(id => state.favOwners.get(id))) {
+    const results = [];
+    let removed = false;
     for (const [owner, batch] of ownerGroups(ids)) {
-      await performDelete(batch, permanent, owner);
+      if (await performDelete(batch, permanent, owner, results)) removed = true;
     }
-    return;
+    if (results.length) showToast(results.join(" ｜ "));
+    return removed;
   }
+  const notify = message => notices ? notices.push(message) : showToast(message);
   const dislike = !permanent && state.dislikeOnRecycle;
   const needConfirm = permanent || !state.skipRecycleConfirm;
   if (needConfirm) {
@@ -2674,7 +2706,7 @@ async function performDelete(ids, permanent, item = null) {
     const actuallyRemovedIds = res.removed_ids ?? ids.filter(id =>
       res.deleted_paths.includes(state.currentItems.find(it => it.id === id)?.path)
     );
-    ids.forEach((id) => state.selectedIds.delete(id));
+    actuallyRemovedIds.forEach((id) => state.selectedIds.delete(id));
     if (isCompanion(item)) {
       const source = state.favSources[item.origin];
       if (source) source.folders = res.state.fav_folders;
@@ -2717,14 +2749,14 @@ async function performDelete(ids, permanent, item = null) {
       removeGridCardsInPlace(actuallyRemovedIds);
     }
     updateActionBar();
-    const skipHint = res.skipped_favorites ? `（已自动保护跳过 ${res.skipped_favorites} 个收藏文件）` : "";
-    const feedback = res.dislike_warning || (dislike && !res.removed_ids ? "请重启服务以启用自动标记" : res.dislikes_added ? `新增 ${res.dislikes_added} 项不喜欢` : "");
     const result = permanent
-      ? `已彻底删除 ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}`
-      : `已移入回收站 ${res.trashed_items} 项`;
-    showToast((item?.origin ? recLabel(item) + " · " : "") + result + skipHint + (feedback ? " · " + feedback : ""));
+      ? res.deleted_count && `已彻底删除 ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}`
+      : res.trashed_items && `已移入回收站 ${res.trashed_items} 项`;
+    notify((item?.origin ? recLabel(item) + " · " : "") + cleanupResult(res, result));
+    return actuallyRemovedIds.length > 0;
   } catch (err) {
-    showToast(`清理失败：${err.message}`);
+    notify(`清理失败：${err.message}`);
+    return false;
   }
 }
 
@@ -3703,7 +3735,7 @@ function bindEvents() {
     try {
       showToast("正在清理中，请稍候...");
       const res = await apiPost("/api/clean-junk", { keys, permanent });
-      showToast(`已清理 ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}`);
+      showToast(cleanupResult(res, res.deleted_count && `已清理 ${res.deleted_count} 个文件，释放 ${formatBytes(res.freed_bytes)}`));
       await loadJunk();
     } catch (err) {
       showToast(`清理失败：${err.message}`);

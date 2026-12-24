@@ -6,6 +6,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
+from .media_stream import changing_media
+
 # Windows SHFileOperationW constants
 FO_DELETE = 3
 FOF_SILENT = 0x0004
@@ -66,12 +68,13 @@ def delete_media_files(
     file_paths: list[str],
     allowed_root: str | Path,
     permanent: bool = False,
+    thumb_owners: dict[Path, Path] | None = None,
 ) -> dict[str, Any]:
     """Safely delete verified QQNT media files (to Recycle Bin by default)."""
     root_path = Path(allowed_root).resolve()
     valid_paths: list[Path] = []
     skipped: list[dict[str, str]] = []
-    freed_bytes = 0
+    sizes: dict[Path, int] = {}
 
     for raw in file_paths:
         p = Path(raw)
@@ -82,7 +85,7 @@ def delete_media_files(
             skipped.append({"path": raw, "reason": "路径超出当前 QQ 媒体目录安全边界"})
             continue
         try:
-            freed_bytes += p.stat().st_size
+            sizes[p] = p.stat().st_size
             valid_paths.append(p)
         except OSError as exc:
             skipped.append({"path": raw, "reason": str(exc)})
@@ -91,9 +94,15 @@ def delete_media_files(
     errors: list[dict[str, str]] = []
 
     if permanent:
+        removed: set[Path] = set()
         for p in valid_paths:
+            if thumb_owners and p in thumb_owners and thumb_owners[p] not in removed:
+                skipped.append({"path": str(p), "reason": "原文件未删除，已保留缩略图"})
+                continue
             try:
-                p.unlink()
+                with changing_media(p):
+                    p.unlink()
+                removed.add(p)
                 deleted_paths.append(str(p))
             except OSError as exc:
                 errors.append({"path": str(p), "reason": str(exc)})
@@ -113,10 +122,7 @@ def delete_media_files(
                 for p in chunk:
                     errors.append({"path": str(p), "reason": f"移入回收站失败 (code={code})"})
 
-    actual_freed = freed_bytes if not errors else max(
-        0, freed_bytes - sum(Path(e["path"]).stat().st_size for e in errors if Path(e["path"]).exists())
-    )
-
+    actual_freed = sum(sizes[Path(path)] for path in deleted_paths)
     removed_dirs = cleanup_empty_dirs(
         {Path(p).parent for p in deleted_paths},
         stop_root=root_path,

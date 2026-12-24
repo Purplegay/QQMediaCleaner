@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .media_stream import changing_media
 from .safe_cleaner import cleanup_empty_dirs, is_path_within
 
 
@@ -87,7 +88,8 @@ class TrashVault:
 
             try:
                 sz = src.stat().st_size
-                shutil.move(str(src), str(dst_main))
+                with changing_media(src):
+                    shutil.move(str(src), str(dst_main))
                 deleted_paths.append(str(src))
                 touched_parents.add(src.parent)
                 freed_bytes += sz
@@ -105,7 +107,8 @@ class TrashVault:
                     tdst = item_dir / f"thumb_{tsrc.name}"
                     try:
                         tsz = tsrc.stat().st_size
-                        shutil.move(str(tsrc), str(tdst))
+                        with changing_media(tsrc):
+                            shutil.move(str(tsrc), str(tdst))
                         deleted_paths.append(str(tsrc))
                         touched_parents.add(tsrc.parent)
                         freed_bytes += tsz
@@ -115,8 +118,8 @@ class TrashVault:
                             "filename": tsrc.name,
                             "size": tsz,
                         })
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        errors.append({"path": str(tsrc), "reason": str(exc)})
 
             thumb_trash_path = (
                 moved_thumbs[0]["trash_path"]
@@ -227,6 +230,8 @@ class TrashVault:
         target_set = set(trash_ids or [])
         deleted_count = 0
         freed_bytes = 0
+        errors: list[dict[str, str]] = []
+        root = self._account_trash_dir(account_dir).resolve()
 
         with self.lock:
             entries = self._load_entries_locked(account_dir)
@@ -235,14 +240,40 @@ class TrashVault:
                 if not delete_all and e["trash_id"] not in target_set:
                     remaining.append(e)
                     continue
-                tp = Path(e["trash_path"])
+                main = Path(e["trash_path"])
+                folder = main.parent
+                try:
+                    if folder.resolve().parent != root or folder.name != e["trash_id"]:
+                        raise OSError("回收站路径不匹配")
+                    # Keep the indexed main file until all its thumbnails are gone.
+                    for thumb in e.get("linked_thumbs", []):
+                        path = Path(thumb["trash_path"])
+                        if path.parent != folder or path == main:
+                            raise OSError("回收站缩略图路径不匹配")
+                        if path.is_file():
+                            with changing_media(path):
+                                path.unlink()
+                    with changing_media(main):
+                        main.unlink()
+                except OSError as exc:
+                    errors.append({"trash_id": e["trash_id"], "reason": str(exc)})
+                    e["linked_thumbs"] = [t for t in e.get("linked_thumbs", []) if Path(t["trash_path"]).is_file()]
+                    e["total_size"] = e["size"] + sum(t["size"] for t in e["linked_thumbs"])
+                    if not e["linked_thumbs"] and e.get("is_video_file"):
+                        e["thumb_trash_path"] = ""
+                    remaining.append(e)
+                    continue
                 freed_bytes += int(e.get("total_size", e.get("size", 0)))
-                shutil.rmtree(tp.parent, ignore_errors=True)
                 deleted_count += 1
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass  # Never recursively remove unindexed files.
             self._save_entries_locked(account_dir, remaining)
 
         return {
             "deleted_count": deleted_count,
+            "errors": errors,
             "freed_bytes": freed_bytes,
             "trash_count": len(remaining),
         }
@@ -258,6 +289,7 @@ class TrashVault:
         res = self.delete_permanently(account_dir, trash_ids=expired_ids, delete_all=False)
         return {
             "purged_count": res["deleted_count"],
+            "errors": res["errors"],
             "freed_bytes": res["freed_bytes"],
             "trash_count": res["trash_count"],
         }

@@ -1686,6 +1686,7 @@ body {
 }
 
 /* Preview Lightbox */
+#previewModal { z-index: 70; } /* 回收站、批量匹配等弹窗内也能打开预览 */
 #previewTitle {
   overflow: hidden;
   text-overflow: ellipsis;

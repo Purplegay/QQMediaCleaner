@@ -29,6 +29,7 @@ from backend.qqnt_scanner import extract_media_key, scan_qqnt_media
 from backend.safe_cleaner import delete_media_files, is_path_within
 from backend.source_resolver import SourceResolver, detect_image_mime
 from backend.trash_vault import TrashVault
+from backend.media_stream import preview_reader
 from backend.recommendations import RecommendationFeed, sort_media
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -341,6 +342,7 @@ class AppState:
                 raise ValueError("尚未扫描任何媒体目录")
             target_items: list[dict[str, Any]] = []
             target_paths: list[str] = []
+            thumb_owners: dict[Path, Path] = {}
             skipped_fav_count = 0
             for iid in item_ids:
                 it = self.item_by_id.get(iid)
@@ -354,12 +356,14 @@ class AppState:
                 if include_thumbs:
                     for th in it.get("linked_thumbs", []):
                         target_paths.append(th["path"])
+                        thumb_owners[Path(th["path"])] = Path(it["path"])
             nt_data_dir = self.nt_data_dir
             account_dir = self.account_dir
             is_demo = self.is_demo
 
         if permanent:
-            res = delete_media_files(target_paths, allowed_root=nt_data_dir, permanent=True)
+            res = delete_media_files(target_paths, allowed_root=nt_data_dir, permanent=True,
+                                     thumb_owners=thumb_owners)
         else:
             res = self.trash_vault.move_items_to_trash(
                 account_dir=account_dir,
@@ -368,6 +372,7 @@ class AppState:
                 include_thumbs=include_thumbs,
             )
         res["skipped_favorites"] = skipped_fav_count
+        res["missing_count"] = len(item_ids) - len(target_items) - skipped_fav_count
 
         # Refresh in-memory state by removing deleted files
         deleted_set = set(res["deleted_paths"])
@@ -616,6 +621,8 @@ class AppState:
         total_deleted = 0
         total_freed = 0
         total_dirs = 0
+        errors = []
+        skipped = []
         for key in keys:
             folder = allowed_map.get(key)
             if not folder or not folder.is_dir():
@@ -627,10 +634,14 @@ class AppState:
             total_deleted += res["deleted_count"]
             total_freed += res["freed_bytes"]
             total_dirs += res.get("removed_empty_dirs", 0)
+            errors.extend(res["errors"])
+            skipped.extend(res["skipped"])
         return {
             "deleted_count": total_deleted,
             "freed_bytes": total_freed,
             "removed_empty_dirs": total_dirs,
+            "errors": errors,
+            "skipped": skipped,
             "junk": self.inspect_junk_caches(),
         }
 
@@ -1387,53 +1398,45 @@ def make_handler(primary: AppState):
             return json.loads(raw.decode("utf-8"))
 
         def _serve_file_with_range(self, file_path: Path, content_type: str) -> None:
-            if not file_path.is_file():
-                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
-                return
-            size = file_path.stat().st_size
-            range_header = self.headers.get("Range")
-            if range_header and range_header.startswith("bytes="):
-                try:
-                    spec = range_header.replace("bytes=", "").split(",")[0].strip()
-                    start_s, end_s = spec.split("-", 1)
-                    start = int(start_s) if start_s else 0
-                    end = int(end_s) if end_s else size - 1
-                    end = min(end, size - 1)
-                    if start > end or start < 0:
-                        self.send_error(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-                        return
-                    length = end - start + 1
-                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            try:
+                with preview_reader(file_path) as fh:
+                    size = file_path.stat().st_size
+                    start, end = 0, size - 1
+                    partial = False
+                    header = self.headers.get("Range", "")
+                    if header.startswith("bytes="):
+                        try:
+                            first, last = header[6:].split(",")[0].strip().split("-", 1)
+                            start = int(first) if first else max(0, size - int(last))
+                            end = min(int(last), size - 1) if first and last else size - 1
+                            partial = True
+                        except ValueError:
+                            start, end = 0, size - 1
+                        if partial and (start < 0 or start > end):
+                            self.send_error(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                            return
+                    remaining = end - start + 1
+                    fh.seek(start)
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
                     self.send_header("Content-Type", content_type)
                     self.send_header("Accept-Ranges", "bytes")
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                    self.send_header("Content-Length", str(length))
+                    if partial:
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.send_header("Content-Length", str(remaining))
+                    self.send_header("Cache-Control", "no-store")
                     self.end_headers()
-                    with file_path.open("rb") as fh:
-                        fh.seek(start)
-                        remaining = length
-                        while remaining > 0:
-                            chunk = fh.read(min(65536, remaining))
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            remaining -= len(chunk)
-                    return
-                except ValueError:
-                    pass
-
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(size))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            with file_path.open("rb") as fh:
-                while True:
-                    chunk = fh.read(65536)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
+                    while remaining:
+                        chunk = fh.read(min(65536, remaining))
+                        if not chunk:
+                            self.close_connection = True
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except FileNotFoundError:
+                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+            except ValueError:
+                # A move/delete closed this preview while the browser was still reading.
+                self.close_connection = True
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
